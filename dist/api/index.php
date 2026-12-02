@@ -784,10 +784,75 @@ if (strpos($uri, 'check-order-status') !== false || $endpoint === 'check-order-s
     sendJson(200, ['success' => false, 'status' => 'NOT_FOUND', 'paid' => false]);
 }
 
+function backfillOrderDetailsFromPendingAndAbandoned(&$state) {
+    $changed = false;
+    $orders = $state['orders'] ?? [];
+    $pending = $state['pendingWhopOrders'] ?? [];
+    $abandoned = $state['abandonedCheckouts'] ?? [];
+
+    foreach ($orders as &$ord) {
+        $hasCode = !empty($ord['couponCode']);
+        $firstItemName = strtolower(trim((string)($ord['items'][0]['name'] ?? '')));
+        $isGenericItem = ($firstItemName === '' || $firstItemName === 'order payment' || $firstItemName === 'whop product');
+        if ($hasCode && !$isGenericItem) continue;
+
+        $ordEmail = strtolower(trim((string)($ord['customer']['email'] ?? '')));
+        $ordPlan  = trim((string)($ord['whopPlanId'] ?? ''));
+
+        // Try matching pendingWhopOrders first
+        $matchP = null;
+        foreach ($pending as $po) {
+            $pEmail = strtolower(trim((string)($po['customer']['email'] ?? '')));
+            $pPlan  = trim((string)($po['whopPlanId'] ?? ''));
+            if (($ordPlan !== '' && $pPlan === $ordPlan) || ($ordEmail !== '' && $pEmail === $ordEmail)) {
+                $matchP = $po;
+                break;
+            }
+        }
+        if ($matchP) {
+            if (!$hasCode && !empty($matchP['couponCode'])) {
+                $ord['couponCode'] = $matchP['couponCode'];
+                $ord['discountAmount'] = (float)($matchP['discountAmount'] ?? 0);
+                if (!empty($matchP['subtotal'])) $ord['subtotal'] = (float)$matchP['subtotal'];
+                $changed = true;
+            }
+            if ($isGenericItem && !empty($matchP['items'])) {
+                $ord['items'] = $matchP['items'];
+                $changed = true;
+            }
+        }
+
+        // Fallback: check abandonedCheckouts for items/coupon if still generic
+        if (empty($ord['couponCode']) || $isGenericItem) {
+            foreach ($abandoned as $ab) {
+                $aEmail = strtolower(trim((string)($ab['email'] ?? '')));
+                if ($ordEmail !== '' && $aEmail === $ordEmail) {
+                    if (empty($ord['couponCode']) && !empty($ab['couponCode'])) {
+                        $ord['couponCode'] = $ab['couponCode'];
+                        $changed = true;
+                    }
+                    if ($isGenericItem && !empty($ab['items']) && is_array($ab['items'])) {
+                        $ord['items'] = $ab['items'];
+                        $changed = true;
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    unset($ord);
+
+    if ($changed) {
+        $state['orders'] = $orders;
+        saveStoreState(['orders' => $orders]);
+    }
+}
+
 if (str_ends_with($uri, '/orders')) {
     if ($_SERVER['REQUEST_METHOD'] === 'GET') {
         if (!adminPasswordIsValid($ADMIN_PASSWORD)) sendJson(401, ['success' => false, 'error' => 'Administrator authentication required.']);
         $state = loadStoreState();
+        backfillOrderDetailsFromPendingAndAbandoned($state);
         sendJson(200, ['success' => true, 'orders' => $state['orders']]);
     }
     if ($_SERVER['REQUEST_METHOD'] === 'POST') {
@@ -799,7 +864,7 @@ if (str_ends_with($uri, '/orders')) {
             sendJson(400, ['success' => false, 'error' => 'Customer, shipping details, and order items are required.']);
         }
         foreach ($items as $item) {
-            if (empty($item['vid']) || (int)($item['quantity'] ?? 0) < 1) sendJson(400, ['success' => false, 'error' => 'Each order item needs a CJ variant and positive quantity.']);
+            if ((int)($item['quantity'] ?? 0) < 1) sendJson(400, ['success' => false, 'error' => 'Each order item needs a positive quantity.']);
         }
         $state = loadStoreState();
         $catalogById = [];
@@ -810,15 +875,26 @@ if (str_ends_with($uri, '/orders')) {
         foreach ($items as $item) {
             $product = $catalogById[(string)($item['id'] ?? '')] ?? null;
             $quantity = (int)($item['quantity'] ?? 0);
+            if ($quantity < 1 || $quantity > 99) sendJson(400, ['success' => false, 'error' => 'Invalid item quantity.']);
             $variant = null;
-            if ($product) foreach (($product['variants'] ?? []) as $savedVariant) if ((string)($savedVariant['vid'] ?? '') === (string)($item['vid'] ?? '')) { $variant = $savedVariant; break; }
-            if (!$product || !$variant || $quantity < 1 || $quantity > 99) sendJson(400, ['success' => false, 'error' => 'One or more cart products are no longer listed. Refresh your cart and try again.']);
-            $unitPrice = (float)$product['price'];
+            if ($product && !empty($product['variants'])) {
+                foreach ($product['variants'] as $savedVariant) {
+                    if (!empty($item['vid']) && (string)($savedVariant['vid'] ?? '') === (string)$item['vid']) { $variant = $savedVariant; break; }
+                    if (!empty($item['sku']) && (string)($savedVariant['sku'] ?? '') === (string)$item['sku']) { $variant = $savedVariant; break; }
+                }
+                if (!$variant) $variant = $product['variants'][0];
+            }
+            $unitPrice = $variant ? (float)($variant['price'] ?? ($product['price'] ?? ($item['price'] ?? 0))) : (float)($product['price'] ?? ($item['price'] ?? 0));
             $subtotal += $unitPrice * $quantity;
             $verifiedItems[] = [
-                'id' => $product['id'], 'name' => $product['name'], 'sku' => $variant['sku'] ?? $product['sku'],
-                'vid' => $variant['vid'], 'variant' => $variant['name'] ?? '', 'price' => $unitPrice,
-                'quantity' => $quantity, 'image' => $product['images'][0] ?? ''
+                'id' => $product['id'] ?? ($item['id'] ?? ''),
+                'name' => $product['name'] ?? ($item['name'] ?? 'Order Item'),
+                'sku' => $variant['sku'] ?? ($product['sku'] ?? ($item['sku'] ?? '')),
+                'vid' => $variant['vid'] ?? ($item['vid'] ?? ''),
+                'variant' => $variant['name'] ?? ($item['variant'] ?? ''),
+                'price' => $unitPrice,
+                'quantity' => $quantity,
+                'image' => $product['images'][0] ?? ($item['image'] ?? ''),
             ];
         }
         $couponCode = strtoupper(trim((string)($body['couponCode'] ?? '')));
@@ -969,13 +1045,20 @@ if (str_ends_with($uri, '/orders')) {
         if (!adminPasswordIsValid($ADMIN_PASSWORD)) sendJson(401, ['success' => false, 'error' => 'Administrator authentication required.']);
         $body = json_decode(file_get_contents('php://input'), true) ?: [];
         $allowed = ['PAYMENT_REVIEW', 'PAID', 'PLACED_ON_CJ', 'CJ ORDER CREATED', 'CJ Error', 'DISPATCHED'];
-        if (empty($body['id']) || !in_array($body['status'] ?? '', $allowed, true)) sendJson(400, ['success' => false, 'error' => 'Invalid order status update.']);
+        if (empty($body['id'])) sendJson(400, ['success' => false, 'error' => 'Order ID required.']);
+        $hasStatus = isset($body['status']);
+        if ($hasStatus && !in_array($body['status'], $allowed, true)) sendJson(400, ['success' => false, 'error' => 'Invalid order status update.']);
         $state = loadStoreState();
         $found = false;
         foreach ($state['orders'] as &$order) {
             if ($order['id'] === $body['id']) {
-                $order['status'] = $body['status'];
+                if ($hasStatus) $order['status'] = $body['status'];
                 if (!empty($body['cjOrderId'])) $order['cjOrderId'] = $body['cjOrderId'];
+                if (array_key_exists('couponCode', $body)) {
+                    $codeVal = strtoupper(trim((string)$body['couponCode']));
+                    $order['couponCode'] = $codeVal !== '' ? $codeVal : null;
+                }
+                if (isset($body['discountAmount'])) $order['discountAmount'] = round((float)$body['discountAmount'], 2);
                 $found = true;
                 break;
             }
@@ -1011,6 +1094,7 @@ if (strpos($uri, 'create-whop-checkout') !== false || $endpoint === 'create-whop
     $orderId = (preg_match('/^\d{4,}$/', $requestedOrderId)) ? $requestedOrderId : allocateNextOrderNumber($state);
     $customerEmail = !empty($body['customerEmail']) ? trim($body['customerEmail']) : '';
     $customerName  = !empty($body['customerName'])  ? trim($body['customerName'])  : '';
+    $linkedPlanId = !empty($body['whopPlanIdToLink']) ? trim((string)$body['whopPlanIdToLink']) : null;
     $pendingOrder = [
         'id'              => $orderId,
         'createdAt'       => gmdate('c'),
@@ -1022,9 +1106,9 @@ if (strpos($uri, 'create-whop-checkout') !== false || $endpoint === 'create-whop
         'shipping'        => (float)($body['shipping'] ?? 0),
         'discountAmount'  => (float)($body['discountAmount'] ?? 0),
         'total'           => round($amount, 2),
-        'couponCode'      => $body['couponCode'] ?? null,
+        'couponCode'      => !empty($body['couponCode']) ? strtoupper(trim((string)$body['couponCode'])) : null,
         'paymentMethod'   => 'Whop (awaiting payment confirmation)',
-        'whopPlanId'      => null, // filled after Whop plan created
+        'whopPlanId'      => $linkedPlanId,
     ];
     // Only add if not duplicate orderId
     $exists = false;
@@ -1032,6 +1116,16 @@ if (strpos($uri, 'create-whop-checkout') !== false || $endpoint === 'create-whop
     if (!$exists) {
         $state['pendingWhopOrders'] = array_merge([$pendingOrder], $state['pendingWhopOrders'] ?? []);
         saveStoreState(['pendingWhopOrders' => $state['pendingWhopOrders']]);
+    }
+
+    if ($linkedPlanId) {
+        sendJson(200, [
+            'success'     => true,
+            'checkoutUrl' => 'https://whop.com/checkout/' . $linkedPlanId . '/',
+            'planId'      => $linkedPlanId,
+            'orderId'     => $orderId,
+            'amount'      => round($amount, 2),
+        ]);
     }
 
     $ch = curl_init('https://api.whop.com/api/v1/plans');
@@ -1043,7 +1137,10 @@ if (strpos($uri, 'create-whop-checkout') !== false || $endpoint === 'create-whop
         'billing_type'  => 'one_time',
         'release_method'=> 'buy_now',
         'visibility'    => 'hidden',
-        'metadata'      => (object)[],
+        'metadata'      => [
+            'order_id'    => $orderId,
+            'coupon_code' => (string)($pendingOrder['couponCode'] ?? ''),
+        ],
     ]);
 
     curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);

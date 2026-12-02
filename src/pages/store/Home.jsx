@@ -190,7 +190,7 @@ export const Home = () => {
   const [activeCategory, setActiveCategory] = useState('All');
   const [searchQuery, setSearchQuery] = useState('');
   const [sortBy, setSortBy] = useState('popular');
-  const [visibleCount, setVisibleCount] = useState(24);
+  const [visibleCount, setVisibleCount] = useState(8);
 
   useEffect(() => {
     let isMounted = true;
@@ -217,10 +217,44 @@ export const Home = () => {
     return () => { isMounted = false; };
   }, []);
 
+  // Showcase products for top auto-moving belt: pick diverse featured products across collections
+  const marqueeProducts = React.useMemo(() => {
+    if (!Array.isArray(allListedProducts) || allListedProducts.length === 0) return [];
+    const picked = [];
+    const seenCols = new Set();
+    // First pass: 1 product per collection for variety
+    for (const p of allListedProducts) {
+      const slug = (p.collectionSlug || '').trim().toLowerCase();
+      if (!seenCols.has(slug) && p.images?.[0]) {
+        seenCols.add(slug);
+        picked.push(p);
+      }
+      if (picked.length >= 14) break;
+    }
+    // Second pass: fill up to 14 if fewer than 14 collections
+    if (picked.length < 14) {
+      const pickedIds = new Set(picked.map((x) => x.id));
+      for (const p of allListedProducts) {
+        if (!pickedIds.has(p.id) && p.images?.[0]) {
+          picked.push(p);
+          pickedIds.add(p.id);
+        }
+        if (picked.length >= 14) break;
+      }
+    }
+    return picked;
+  }, [allListedProducts]);
+
+  const marqueeIdSet = React.useMemo(() => new Set(marqueeProducts.map((p) => p.id)), [marqueeProducts]);
+
   useEffect(() => {
     const cat = activeCategory.trim().toLowerCase();
     const q = searchQuery.trim().toLowerCase();
     const filtered = allListedProducts.filter((p) => {
+      // Do not repeat top marquee products in the All catalog grid below collections
+      if ((!cat || cat === 'all') && !q && marqueeIdSet.has(p.id)) {
+        return false;
+      }
       if (cat && cat !== 'all') {
         const pCol = (p.collectionSlug || '').trim().toLowerCase();
         const pCat = (p.category || '').trim().toLowerCase();
@@ -233,8 +267,8 @@ export const Home = () => {
       return true;
     });
     setProducts(filtered);
-    setVisibleCount(24);
-  }, [activeCategory, searchQuery, allListedProducts]);
+    setVisibleCount(8);
+  }, [activeCategory, searchQuery, allListedProducts, marqueeIdSet]);
 
   // Accurate counts across all collections
   const collectionCounts = React.useMemo(() => {
@@ -248,14 +282,7 @@ export const Home = () => {
     return counts;
   }, [allListedProducts]);
 
-  // Showcase products for top auto-moving belt: ONLY unassigned / storefront products (bina collection wale)
-  // Products assigned to a collection stay inside their dedicated collection page and do NOT clutter the homepage!
-  const marqueeProducts = React.useMemo(() => {
-    return allListedProducts.filter((p) => {
-      const slug = (p.collectionSlug || '').trim().toLowerCase();
-      return !slug || slug === 'unassigned' || slug === '--unassigned--' || slug === 'none';
-    });
-  }, [allListedProducts]);
+  // Top marquee already defined above; keep handleSelectCollectionCard below
 
   const handleSelectCollectionCard = (slug) => {
     if (slug && slug !== 'All') {
@@ -531,7 +558,7 @@ export const Home = () => {
               <div className="mt-10 text-center">
                 <button
                   type="button"
-                  onClick={() => setVisibleCount((c) => c + 24)}
+                  onClick={() => setVisibleCount((c) => c + 12)}
                   className="px-8 py-3.5 rounded-full bg-stone-900 hover:bg-black text-white text-xs font-semibold uppercase tracking-widest transition-all shadow-sm cursor-pointer"
                 >
                   Load More Styles ({sortedProducts.length - visibleCount} remaining)

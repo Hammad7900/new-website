@@ -171,6 +171,7 @@ export const Checkout = () => {
           zip: postalCode.trim(),
           items: cartItems.map(it => ({ name: it.name, quantity: it.quantity, price: it.price })),
           total,
+          couponCode: coupon?.coupon?.code || null,
           cartSummary: cartItems.map(it => `${it.name} x${it.quantity}`).join(', '),
         }),
       });
@@ -222,7 +223,7 @@ export const Checkout = () => {
           account_id: WHOP_ACCOUNT_ID, product_id: WHOP_PRODUCT_ID,
           initial_price: Math.round(total * 100) / 100,
           currency: 'usd', billing_type: 'one_time', release_method: 'buy_now',
-          visibility: 'hidden', metadata: {},
+          visibility: 'hidden', metadata: { coupon_code: orderPayload.couponCode || '' },
         }),
       });
       if (r.ok) {

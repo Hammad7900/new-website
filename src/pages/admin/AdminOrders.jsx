@@ -27,6 +27,8 @@ export const AdminOrders = () => {
   const [bulkFulfilling, setBulkFulfilling] = useState(false);
   const [syncingTracking, setSyncingTracking] = useState(false);
   const [manualTrackInput, setManualTrackInput] = useState('');
+  const [manualCouponInput, setManualCouponInput] = useState('');
+  const [savingCoupon, setSavingCoupon] = useState(false);
   const [storeProducts, setStoreProducts] = useState([]);
   const [selectedVidByOrder, setSelectedVidByOrder] = useState({});
 
@@ -885,6 +887,42 @@ export const AdminOrders = () => {
                 <div className="pt-2 border-t border-stone-200 flex justify-between font-serif font-bold text-base text-stone-950">
                   <span>Total Amount</span>
                   <span>${selectedOrder.total?.toFixed(2)} USD</span>
+                </div>
+                <div className="pt-3 mt-2 border-t border-stone-200/80 flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={manualCouponInput}
+                    onChange={(e) => setManualCouponInput(e.target.value.toUpperCase())}
+                    placeholder={selectedOrder.couponCode ? `Current: ${selectedOrder.couponCode}` : 'Assign Team / Discount Code (e.g. ALI100)'}
+                    className="flex-1 px-3 py-1.5 text-[11px] bg-white border border-stone-200 rounded-xl font-mono uppercase focus:outline-none focus:border-stone-900"
+                  />
+                  <button
+                    type="button"
+                    disabled={savingCoupon}
+                    onClick={async () => {
+                      setSavingCoupon(true);
+                      try {
+                        const r = await fetch('/api/orders', {
+                          method: 'PATCH',
+                          headers: { 'Content-Type': 'application/json', ...adminPassHeaders() },
+                          body: JSON.stringify({ id: selectedOrder.id, couponCode: manualCouponInput.trim() }),
+                        });
+                        const d = await r.json().catch(() => ({}));
+                        if (d.success) {
+                          await refreshOrders();
+                          const updated = (d.orders || []).find((o) => o.id === selectedOrder.id);
+                          if (updated) setSelectedOrder(updated);
+                          setManualCouponInput('');
+                          setNotification({ type: 'success', message: `Discount code updated on Order ${selectedOrder.id}.` });
+                        }
+                      } finally {
+                        setSavingCoupon(false);
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-stone-900 hover:bg-black text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    {savingCoupon ? 'Saving...' : 'Save Code'}
+                  </button>
                 </div>
               </div>
             </div>
