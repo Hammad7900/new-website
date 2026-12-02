@@ -204,21 +204,34 @@ export const AdminOrders = () => {
     } catch (_) {}
   };
 
-  // Filter orders
-  const filteredOrders = orders.filter((order) => {
-    if (filter === 'PAID' && !['PAID', 'CJ Error'].includes(order.status)) return false;
-    if (filter === 'PAYMENT_REVIEW' && order.status !== 'PAYMENT_REVIEW') return false;
-    if (filter === 'PLACED_ON_CJ' && !['PLACED_ON_CJ', 'CJ ORDER CREATED', 'DISPATCHED'].includes(order.status)) return false;
-    if (search) {
-      const q = search.toLowerCase();
-      const matchId = order.id.toLowerCase().includes(q);
-      const matchCustomer = (order.customer?.name || '').toLowerCase().includes(q);
-      const matchEmail = (order.customer?.email || '').toLowerCase().includes(q);
-      const matchCj = (order.cjOrderId || '').toLowerCase().includes(q);
-      return matchId || matchCustomer || matchEmail || matchCj;
-    }
-    return true;
-  });
+  // Filter orders and keep strictly descending (1012, 1011, 1004, ... then legacy ORD-...)
+  const filteredOrders = orders
+    .filter((order) => {
+      if (filter === 'PAID' && !['PAID', 'CJ Error'].includes(order.status)) return false;
+      if (filter === 'PAYMENT_REVIEW' && order.status !== 'PAYMENT_REVIEW') return false;
+      if (filter === 'PLACED_ON_CJ' && !['PLACED_ON_CJ', 'CJ ORDER CREATED', 'DISPATCHED'].includes(order.status)) return false;
+      if (search) {
+        const q = search.toLowerCase();
+        const matchId = String(order.id || '').toLowerCase().includes(q);
+        const matchCustomer = (order.customer?.name || '').toLowerCase().includes(q);
+        const matchEmail = (order.customer?.email || '').toLowerCase().includes(q);
+        const matchCj = (order.cjOrderId || '').toLowerCase().includes(q);
+        return matchId || matchCustomer || matchEmail || matchCj;
+      }
+      return true;
+    })
+    .sort((a, b) => {
+      const idA = String(a.id || '').trim();
+      const idB = String(b.id || '').trim();
+      const isNumA = /^\d+$/.test(idA);
+      const isNumB = /^\d+$/.test(idB);
+      if (isNumA && isNumB) return Number(idB) - Number(idA);
+      if (isNumA) return -1;
+      if (isNumB) return 1;
+      const tA = new Date(a.createdAt || 0).getTime() || 0;
+      const tB = new Date(b.createdAt || 0).getTime() || 0;
+      return tB - tA;
+    });
 
   const handlePlaceOrder = async (order) => {
     setLoadingOrderId(order.id);

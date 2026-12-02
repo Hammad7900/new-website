@@ -83,11 +83,27 @@ function allocateNextOrderNumber(&$state) {
     $next = isset($state['nextOrderNumber']) ? (int)$state['nextOrderNumber'] : 1000;
     if ($next < 1000) $next = 1000;
     $used = [];
+    $maxNumeric = 999;
     foreach (($state['orders'] ?? []) as $o) {
-        if (!empty($o['id'])) $used[(string)$o['id']] = true;
+        $oid = trim((string)($o['id'] ?? ''));
+        if ($oid !== '') {
+            $used[$oid] = true;
+            if (preg_match('/^\d+$/', $oid) && (int)$oid > $maxNumeric) {
+                $maxNumeric = (int)$oid;
+            }
+        }
     }
     foreach (($state['pendingWhopOrders'] ?? []) as $po) {
-        if (!empty($po['id'])) $used[(string)$po['id']] = true;
+        $poid = trim((string)($po['id'] ?? ''));
+        if ($poid !== '') {
+            $used[$poid] = true;
+            if (preg_match('/^\d+$/', $poid) && (int)$poid > $maxNumeric) {
+                $maxNumeric = (int)$poid;
+            }
+        }
+    }
+    if ($next <= $maxNumeric) {
+        $next = $maxNumeric + 1;
     }
     while (!empty($used[(string)$next])) {
         $next++;
@@ -95,6 +111,164 @@ function allocateNextOrderNumber(&$state) {
     $state['nextOrderNumber'] = $next + 1;
     saveStoreState(['nextOrderNumber' => $state['nextOrderNumber']]);
     return (string)$next;
+}
+
+function orderStatusPriority($status) {
+    $s = strtoupper(trim((string)$status));
+    if ($s === 'DISPATCHED') return 60;
+    if ($s === 'CJ ORDER CREATED' || $s === 'PLACED_ON_CJ') return 50;
+    if ($s === 'PAID') return 40;
+    if ($s === 'CJ ERROR') return 35;
+    if ($s === 'PAYMENT_REVIEW') return 20;
+    return 10;
+}
+
+function mergeDuplicateOrders($a, $b) {
+    // Keep the one with higher fulfillment/payment priority as base, then enrich missing fields from the other
+    $aPri = orderStatusPriority($a['status'] ?? '');
+    $bPri = orderStatusPriority($b['status'] ?? '');
+    // Prefer entry with cjOrderId or whopPaymentId when status priority ties
+    if ($aPri === $bPri) {
+        $aScore = (!empty($a['cjOrderId']) ? 4 : 0) + (!empty($a['whopPaymentId']) ? 2 : 0) + (!empty($a['couponCode']) ? 1 : 0);
+        $bScore = (!empty($b['cjOrderId']) ? 4 : 0) + (!empty($b['whopPaymentId']) ? 2 : 0) + (!empty($b['couponCode']) ? 1 : 0);
+        $primary = ($bScore > $aScore) ? $b : $a;
+        $secondary = ($bScore > $aScore) ? $a : $b;
+    } else {
+        $primary = ($bPri > $aPri) ? $b : $a;
+        $secondary = ($bPri > $aPri) ? $a : $b;
+    }
+
+    $merged = $primary;
+    foreach (['whopPaymentId', 'whopPlanId', 'whopBuyer', 'paidAt', 'cjOrderId', 'cjTrackingNumber', 'cjStatus', 'couponCode'] as $k) {
+        if (empty($merged[$k]) && !empty($secondary[$k])) {
+            $merged[$k] = $secondary[$k];
+        }
+    }
+    if ((float)($merged['discountAmount'] ?? 0) <= 0 && (float)($secondary['discountAmount'] ?? 0) > 0) {
+        $merged['discountAmount'] = $secondary['discountAmount'];
+    }
+    // Prefer real payment method (e.g. Visa/Mastercard) over generic "Embedded Confirmed"
+    $pmPrimary = (string)($merged['paymentMethod'] ?? '');
+    $pmSecondary = (string)($secondary['paymentMethod'] ?? '');
+    if ((stripos($pmPrimary, 'Embedded Confirmed') !== false || stripos($pmPrimary, 'awaiting') !== false || $pmPrimary === '')
+        && $pmSecondary !== '' && stripos($pmSecondary, 'Embedded Confirmed') === false) {
+        $merged['paymentMethod'] = $pmSecondary;
+    }
+    // Prefer real catalog items over placeholder "Order Payment" / "Whop Product"
+    $pItems = $merged['items'] ?? [];
+    $sItems = $secondary['items'] ?? [];
+    $pGeneric = empty($pItems) || (($pItems[0]['name'] ?? '') === 'Order Payment' || ($pItems[0]['name'] ?? '') === 'Whop Product');
+    $sGeneric = empty($sItems) || (($sItems[0]['name'] ?? '') === 'Order Payment' || ($sItems[0]['name'] ?? '') === 'Whop Product');
+    if ($pGeneric && !$sGeneric) {
+        $merged['items'] = $sItems;
+    }
+    // Prefer fuller customer / shipping info
+    foreach (['name', 'email', 'phone'] as $ck) {
+        if (empty($merged['customer'][$ck]) && !empty($secondary['customer'][$ck])) {
+            $merged['customer'][$ck] = $secondary['customer'][$ck];
+        }
+    }
+    foreach (['street', 'city', 'state', 'zip', 'country', 'countryCode'] as $sk) {
+        if (empty($merged['shippingAddress'][$sk]) && !empty($secondary['shippingAddress'][$sk])) {
+            $merged['shippingAddress'][$sk] = $secondary['shippingAddress'][$sk];
+        }
+    }
+    // Clear stale CJ error if primary already has cjOrderId or status is PAID/DISPATCHED
+    if (!empty($merged['cjOrderId'])) {
+        unset($merged['cjError'], $merged['cjErrorAt']);
+    }
+    return $merged;
+}
+
+function deduplicateAndSortOrders(&$state, $persist = false) {
+    $orders = $state['orders'] ?? [];
+    if (!is_array($orders)) $orders = [];
+    $originalCount = count($orders);
+    $originalJson = json_encode($orders);
+
+    $unique = [];
+    $byId = [];
+    $byPayId = [];
+    $byPlanId = [];
+
+    foreach ($orders as $ord) {
+        if (!is_array($ord)) continue;
+        $oid = trim((string)($ord['id'] ?? ''));
+        $payId = trim((string)($ord['whopPaymentId'] ?? ''));
+        $planId = trim((string)($ord['whopPlanId'] ?? ''));
+
+        $matchIdx = null;
+        if ($oid !== '' && isset($byId[$oid])) {
+            $matchIdx = $byId[$oid];
+        } elseif ($payId !== '' && isset($byPayId[$payId])) {
+            $matchIdx = $byPayId[$payId];
+        } elseif ($planId !== '' && isset($byPlanId[$planId])) {
+            $matchIdx = $byPlanId[$planId];
+        }
+
+        if ($matchIdx !== null) {
+            $unique[$matchIdx] = mergeDuplicateOrders($unique[$matchIdx], $ord);
+            $mergedId = trim((string)($unique[$matchIdx]['id'] ?? ''));
+            $mergedPay = trim((string)($unique[$matchIdx]['whopPaymentId'] ?? ''));
+            $mergedPlan = trim((string)($unique[$matchIdx]['whopPlanId'] ?? ''));
+            if ($mergedId !== '') $byId[$mergedId] = $matchIdx;
+            if ($mergedPay !== '') $byPayId[$mergedPay] = $matchIdx;
+            if ($mergedPlan !== '') $byPlanId[$mergedPlan] = $matchIdx;
+        } else {
+            $idx = count($unique);
+            if ($oid !== '') $ord['id'] = $oid;
+            $unique[] = $ord;
+            if ($oid !== '') $byId[$oid] = $idx;
+            if ($payId !== '') $byPayId[$payId] = $idx;
+            if ($planId !== '') $byPlanId[$planId] = $idx;
+        }
+    }
+
+    // Sort strictly descending: numeric IDs (1012 > 1011 > 1004) first, then legacy IDs by createdAt desc
+    usort($unique, function ($a, $b) {
+        $idA = trim((string)($a['id'] ?? ''));
+        $idB = trim((string)($b['id'] ?? ''));
+        $numA = preg_match('/^\d+$/', $idA) ? (int)$idA : null;
+        $numB = preg_match('/^\d+$/', $idB) ? (int)$idB : null;
+
+        if ($numA !== null && $numB !== null) {
+            if ($numA !== $numB) return $numB <=> $numA;
+        } elseif ($numA !== null) {
+            return -1; // Sequential numeric IDs appear above legacy ORD-... IDs
+        } elseif ($numB !== null) {
+            return 1;
+        }
+
+        $tA = strtotime((string)($a['createdAt'] ?? '')) ?: 0;
+        $tB = strtotime((string)($b['createdAt'] ?? '')) ?: 0;
+        if ($tA !== $tB) return $tB <=> $tA;
+        return strcmp($idB, $idA);
+    });
+
+    $state['orders'] = $unique;
+    $changed = ($originalCount !== count($unique)) || (json_encode($unique) !== $originalJson);
+
+    // Ensure nextOrderNumber stays ahead of all existing numeric order IDs
+    $maxNum = 999;
+    foreach ($unique as $o) {
+        $oid = trim((string)($o['id'] ?? ''));
+        if (preg_match('/^\d+$/', $oid) && (int)$oid > $maxNum) {
+            $maxNum = (int)$oid;
+        }
+    }
+    $curNext = (int)($state['nextOrderNumber'] ?? 1000);
+    $nextChanged = false;
+    if ($curNext <= $maxNum) {
+        $state['nextOrderNumber'] = $maxNum + 1;
+        $nextChanged = true;
+    }
+
+    if ($persist && ($changed || $nextChanged)) {
+        $patch = ['orders' => $unique];
+        if ($nextChanged) $patch['nextOrderNumber'] = $state['nextOrderNumber'];
+        saveStoreState($patch);
+    }
+    return $unique;
 }
 
 function deduplicateProducts($items) {
@@ -853,6 +1027,7 @@ if (str_ends_with($uri, '/orders')) {
         if (!adminPasswordIsValid($ADMIN_PASSWORD)) sendJson(401, ['success' => false, 'error' => 'Administrator authentication required.']);
         $state = loadStoreState();
         backfillOrderDetailsFromPendingAndAbandoned($state);
+        deduplicateAndSortOrders($state, true);
         sendJson(200, ['success' => true, 'orders' => $state['orders']]);
     }
     if ($_SERVER['REQUEST_METHOD'] === 'POST') {
@@ -915,13 +1090,15 @@ if (str_ends_with($uri, '/orders')) {
         $orderStatus = in_array($requestedStatus, $allowedStatuses, true) ? $requestedStatus : 'PAYMENT_REVIEW';
 
         $requestedId = trim((string)($body['id'] ?? ''));
+        $requestedPlanId = trim((string)($body['whopPlanId'] ?? ''));
         $existingOrderIdx = -1;
-        if ($requestedId !== '') {
-            foreach ($state['orders'] as $idx => $existingOrd) {
-                if (($existingOrd['id'] ?? '') === $requestedId) {
-                    $existingOrderIdx = $idx;
-                    break;
-                }
+        foreach ($state['orders'] as $idx => $existingOrd) {
+            $eid = trim((string)($existingOrd['id'] ?? ''));
+            $eplan = trim((string)($existingOrd['whopPlanId'] ?? ''));
+            if (($requestedId !== '' && $eid === $requestedId) || ($requestedPlanId !== '' && $eplan === $requestedPlanId)) {
+                $existingOrderIdx = $idx;
+                if ($requestedId === '' && $eid !== '') $requestedId = $eid;
+                break;
             }
         }
         $assignedId = $requestedId !== '' ? $requestedId : allocateNextOrderNumber($state);
@@ -939,18 +1116,22 @@ if (str_ends_with($uri, '/orders')) {
             'total' => round(max(0, $subtotal - $discount) + $shipping, 2),
             'couponCode' => $couponCode ?: null,
             'paymentMethod' => $body['paymentMethod'] ?? 'Whop (awaiting manual verification)',
+            'whopPlanId' => $requestedPlanId ?: null,
         ];
         if ($existingOrderIdx >= 0) {
-            // Preserve CJ fields if webhook already fulfilled this sequential order ID
-            $prev = $state['orders'][$existingOrderIdx];
-            if (!empty($prev['cjOrderId'])) $order['cjOrderId'] = $prev['cjOrderId'];
-            if (!empty($prev['cjTrackingNumber'])) $order['cjTrackingNumber'] = $prev['cjTrackingNumber'];
-            if (!empty($prev['cjStatus'])) $order['cjStatus'] = $prev['cjStatus'];
+            $order = mergeDuplicateOrders($state['orders'][$existingOrderIdx], $order);
             $state['orders'][$existingOrderIdx] = $order;
-            $state = saveStoreState(['orders' => $state['orders']]);
         } else {
-            $state = saveStoreState(['orders' => array_merge([$order], $state['orders'])]);
+            $state['orders'] = array_merge([$order], $state['orders']);
         }
+        deduplicateAndSortOrders($state, false);
+        // Remove matching pendingWhopOrders entry so webhook/sync never re-creates it
+        $state['pendingWhopOrders'] = array_values(array_filter($state['pendingWhopOrders'] ?? [], function ($po) use ($assignedId, $requestedPlanId) {
+            if (trim((string)($po['id'] ?? '')) === $assignedId) return false;
+            if ($requestedPlanId !== '' && trim((string)($po['whopPlanId'] ?? '')) === $requestedPlanId) return false;
+            return true;
+        }));
+        $state = saveStoreState(['orders' => $state['orders'], 'pendingWhopOrders' => $state['pendingWhopOrders']]);
 
         // ── Email notification to admin ──────────────────────────────────────
         $adminEmail = $state['contactEmail'] ?? '';
@@ -1693,13 +1874,24 @@ if (strpos($uri, 'whop-webhook') !== false || $endpoint === 'whop-webhook') {
             $order['shippingAddress'] = $mappedShipping;
         }
 
-        // Add to real orders
-        $alreadySaved = false;
-        foreach ($state['orders'] as $o) { if ($o['id'] === $order['id']) { $alreadySaved = true; break; } }
-        if (!$alreadySaved) {
+        // Add or merge into real orders without duplicating
+        $existingIdx = null;
+        foreach ($state['orders'] as $idx => $o) {
+            if (trim((string)($o['id'] ?? '')) === trim((string)$order['id'])
+                || (!empty($payId) && ($o['whopPaymentId'] ?? '') === $payId)
+                || (!empty($planId) && ($o['whopPlanId'] ?? '') === $planId)) {
+                $existingIdx = $idx;
+                break;
+            }
+        }
+        if ($existingIdx !== null) {
+            $order = mergeDuplicateOrders($state['orders'][$existingIdx], $order);
+            $state['orders'][$existingIdx] = $order;
+        } else {
             $state['orders'] = array_merge([$order], $state['orders']);
         }
-        $state['pendingWhopOrders'] = array_values(array_filter($state['pendingWhopOrders'], fn($p) => $p['id'] !== $order['id']));
+        deduplicateAndSortOrders($state, false);
+        $state['pendingWhopOrders'] = array_values(array_filter($state['pendingWhopOrders'], fn($p) => trim((string)($p['id'] ?? '')) !== trim((string)$order['id'])));
         saveStoreState(['orders' => $state['orders'], 'pendingWhopOrders' => $state['pendingWhopOrders']]);
 
         // Immediately trigger automated CJ fulfillment
@@ -1742,7 +1934,25 @@ if (strpos($uri, 'whop-webhook') !== false || $endpoint === 'whop-webhook') {
         sendJson(200, ['success' => true, 'orderId' => $order['id'], 'cjFulfillment' => $cjResult]);
     }
 
-    // No matching pending order — build order from Whop webhook payload and auto-fulfill
+    // No matching pending order — first check if order already exists in $state['orders'] by whopPaymentId or whopPlanId
+    $existingWebhookIdx = null;
+    foreach ($state['orders'] as $idx => $eo) {
+        if ((!empty($payId) && ($eo['whopPaymentId'] ?? '') === $payId)
+            || (!empty($planId) && ($eo['whopPlanId'] ?? '') === $planId)) {
+            $existingWebhookIdx = $idx;
+            break;
+        }
+    }
+    if ($existingWebhookIdx !== null) {
+        $existingOrd = $state['orders'][$existingWebhookIdx];
+        if (empty($existingOrd['whopPaymentId']) && $payId) $existingOrd['whopPaymentId'] = $payId;
+        if (empty($existingOrd['whopPlanId']) && $planId) $existingOrd['whopPlanId'] = $planId;
+        if (empty($existingOrd['whopBuyer']) && $buyerEmail) $existingOrd['whopBuyer'] = $buyerEmail;
+        $state['orders'][$existingWebhookIdx] = $existingOrd;
+        deduplicateAndSortOrders($state, true);
+        sendJson(200, ['received' => true, 'orderId' => $existingOrd['id'], 'note' => 'already recorded']);
+    }
+
     $newOrderId = allocateNextOrderNumber($state);
     $whopItems = [];
     if (!empty($data['line_items']) && is_array($data['line_items'])) {
@@ -1782,7 +1992,7 @@ if (strpos($uri, 'whop-webhook') !== false || $endpoint === 'whop-webhook') {
         'whopBuyer'       => $buyerEmail,
     ];
     $state['orders'] = array_merge([$fallbackOrder], $state['orders']);
-    saveStoreState(['orders' => $state['orders']]);
+    deduplicateAndSortOrders($state, true);
 
     // Immediately trigger automated CJ fulfillment
     $cjResult = fulfillOrderOnCJ($newOrderId, $CJ_API_KEY, $appConfig);
@@ -1883,28 +2093,56 @@ if (strpos($uri, 'sync-whop-orders') !== false || $endpoint === 'sync-whop-order
         $substatus = strtolower($pay['substatus'] ?? '');
         if ($status !== 'paid' && $substatus !== 'succeeded') continue;
 
-        $payId = $pay['id'] ?? '';
-        $planId = $pay['variant_id'] ?? $pay['membership_id'] ?? '';
-
-        // Check if already in orders by whopPaymentId or id
-        $alreadyExists = false;
-        foreach ($existingOrders as $o) {
-            if (($o['whopPaymentId'] ?? '') === $payId || ($o['id'] ?? '') === $payId) {
-                $alreadyExists = true;
-                break;
-            }
-        }
-        if ($alreadyExists) continue;
+        $payId = trim((string)($pay['id'] ?? ''));
+        $planId = trim((string)($pay['variant_id'] ?? $pay['membership_id'] ?? ''));
 
         // Check if matched in pendingWhopOrders
         $matchedPending = null;
         if (!empty($state['pendingWhopOrders'])) {
             foreach ($state['pendingWhopOrders'] as $po) {
-                if (($po['whopPlanId'] ?? '') === $planId) {
+                if ($planId !== '' && trim((string)($po['whopPlanId'] ?? '')) === $planId) {
                     $matchedPending = $po;
                     break;
                 }
             }
+        }
+        $pendingId = $matchedPending ? trim((string)($matchedPending['id'] ?? '')) : '';
+
+        // Check if already in orders by whopPaymentId, whopPlanId, id, or pendingId
+        $existingIdx = null;
+        foreach ($existingOrders as $idx => $o) {
+            $oid = trim((string)($o['id'] ?? ''));
+            if (($payId !== '' && ($o['whopPaymentId'] ?? '') === $payId)
+                || ($payId !== '' && $oid === $payId)
+                || ($planId !== '' && trim((string)($o['whopPlanId'] ?? '')) === $planId)
+                || ($pendingId !== '' && $oid === $pendingId)) {
+                $existingIdx = $idx;
+                break;
+            }
+        }
+
+        $paymentMethod = 'Whop (' . ($pay['payment_instrument']['display_name'] ?? $pay['payment_method_type'] ?? 'Card') . ')';
+
+        if ($existingIdx !== null) {
+            // Enrich existing order instead of creating a duplicate
+            $prev = $existingOrders[$existingIdx];
+            $changedExisting = false;
+            if (empty($prev['whopPaymentId']) && $payId !== '') { $prev['whopPaymentId'] = $payId; $changedExisting = true; }
+            if (empty($prev['whopPlanId']) && $planId !== '') { $prev['whopPlanId'] = $planId; $changedExisting = true; }
+            if (stripos((string)($prev['paymentMethod'] ?? ''), 'Embedded Confirmed') !== false && $paymentMethod !== '') {
+                $prev['paymentMethod'] = $paymentMethod;
+                $changedExisting = true;
+            }
+            if ($matchedPending) {
+                $prev = mergeDuplicateOrders($prev, $matchedPending);
+                $state['pendingWhopOrders'] = array_values(array_filter($state['pendingWhopOrders'], fn($p) => trim((string)($p['id'] ?? '')) !== $pendingId));
+                $changedExisting = true;
+            }
+            if ($changedExisting) {
+                $existingOrders[$existingIdx] = $prev;
+                $enrichedExisting = true;
+            }
+            continue;
         }
 
         $customerName = $pay['shipping_address']['name'] ?? $pay['billing_address']['name'] ?? $pay['user']['name'] ?? $pay['user']['username'] ?? 'Customer';
@@ -1971,13 +2209,17 @@ if (strpos($uri, 'sync-whop-orders') !== false || $endpoint === 'sync-whop-order
         $newOrdersCount++;
     }
 
-    if ($newOrdersCount > 0) {
+    if ($newOrdersCount > 0 || !empty($enrichedExisting)) {
         $state['orders'] = $existingOrders;
+        deduplicateAndSortOrders($state, false);
         saveStoreState(['orders' => $state['orders'], 'pendingWhopOrders' => $state['pendingWhopOrders'] ?? []]);
         foreach (($importedOrderIds ?? []) as $impId) {
             fulfillOrderOnCJ($impId, $CJ_API_KEY, $appConfig);
         }
-        $existingOrders = loadStoreState()['orders'] ?? $existingOrders;
+        $fresh = loadStoreState();
+        $existingOrders = deduplicateAndSortOrders($fresh, true);
+    } else {
+        $existingOrders = deduplicateAndSortOrders($state, true);
     }
 
     sendJson(200, [

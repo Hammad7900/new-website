@@ -46,6 +46,9 @@ export const Checkout = () => {
   const [iframeLoaded, setIframeLoaded] = useState(false);
   const pollRef = useRef(null);
   const orderPayloadRef = useRef(null);
+  const confirmedRef = useRef(false);
+  const currentOrderIdRef = useRef('');
+  const whopPlanIdRef = useRef('');
 
   // ── Return-from-Whop detection (old flow, kept as backup) ────────────────
   useEffect(() => {
@@ -103,9 +106,12 @@ export const Checkout = () => {
   useEffect(() => () => { if (pollRef.current) clearInterval(pollRef.current); }, []);
 
   const confirmOrder = useCallback(async (preloadedOrder = null) => {
-    if (stage === 'done' || stage === 'confirming') return;
+    if (confirmedRef.current || stage === 'done' || stage === 'confirming') return;
+    confirmedRef.current = true;
     setStage('confirming');
     if (pollRef.current) clearInterval(pollRef.current);
+    const activeOrderId = currentOrderIdRef.current || currentOrderId;
+    const activePlanId = whopPlanIdRef.current || whopPlanId;
     try {
       if (preloadedOrder && preloadedOrder.id) {
         setConfirmedOrder(preloadedOrder);
@@ -116,7 +122,8 @@ export const Checkout = () => {
       if (payload) {
         const saved = await saveOrder({
           ...payload,
-          ...(currentOrderId ? { id: currentOrderId } : {}),
+          ...(activeOrderId ? { id: activeOrderId } : {}),
+          ...(activePlanId ? { whopPlanId: activePlanId } : {}),
           status: 'PAID',
           paymentMethod: 'Whop (Embedded Confirmed)',
         });
@@ -125,10 +132,10 @@ export const Checkout = () => {
       setStage('done');
     } catch (e) {
       const payload = orderPayloadRef.current;
-      setConfirmedOrder(payload ? { ...payload, id: currentOrderId || `ORD-${Date.now().toString(36).toUpperCase()}`, status: 'PAID' } : null);
+      setConfirmedOrder(payload ? { ...payload, id: activeOrderId || `ORD-${Date.now().toString(36).toUpperCase()}`, status: 'PAID' } : null);
       setStage('done');
     }
-  }, [stage, saveOrder, currentOrderId]);
+  }, [stage, saveOrder, currentOrderId, whopPlanId]);
 
   // ── Validation ─────────────────────────────────────────────────────────────
   const validate = () => {
@@ -283,6 +290,9 @@ export const Checkout = () => {
       }
     } catch (_) {}
 
+    confirmedRef.current = false;
+    currentOrderIdRef.current = orderId;
+    whopPlanIdRef.current = planId;
     setCurrentOrderId(orderId);
     setWhopPlanId(planId);
     if (!planId) setUseIframeFallback(true);
