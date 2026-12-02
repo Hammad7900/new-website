@@ -115,7 +115,7 @@ function deduplicateProducts($items) {
 }
 
 function maybeApplyCatalogImport($state) {
-    $importKey = 'hair_luvme_v2';
+    $importKey = 'hair_colors_v3';
     $importFile = __DIR__ . '/import_catalog.json';
     if (($state['catalogImportedKey'] ?? '') === $importKey || !is_file($importFile)) {
         return $state;
@@ -125,8 +125,21 @@ function maybeApplyCatalogImport($state) {
         return $state;
     }
 
-    // Merge existing store products first (preserves any CJ VIDs & live items) + new catalog, deduplicated
+    // Update collectionSlug & category on existing matching items (preserves CJ VIDs & listedAt)
+    $catalogById = [];
+    foreach ($decoded as $item) {
+        if (!empty($item['id'])) $catalogById[$item['id']] = $item;
+    }
     $existingProducts = is_array($state['products'] ?? null) ? $state['products'] : [];
+    foreach ($existingProducts as &$ep) {
+        $epId = $ep['id'] ?? '';
+        if ($epId !== '' && isset($catalogById[$epId])) {
+            $ep['collectionSlug'] = $catalogById[$epId]['collectionSlug'] ?? ($ep['collectionSlug'] ?? '');
+            $ep['category'] = $catalogById[$epId]['category'] ?? ($ep['category'] ?? '');
+        }
+    }
+    unset($ep);
+
     $clean = deduplicateProducts(array_merge($existingProducts, $decoded));
     foreach ($clean as &$prod) {
         if (empty($prod['listedAt'])) $prod['listedAt'] = gmdate('c');
@@ -140,6 +153,10 @@ function maybeApplyCatalogImport($state) {
         if (!empty($c['slug'])) $existingSlugs[strtolower(trim($c['slug']))] = true;
     }
     $newCollections = [
+        ['slug' => 'burgundy-wigs', 'name' => 'BURGUNDY WIGS', 'description' => 'Rich Burgundy & 99J Wine Red Human Hair Lace Wigs.'],
+        ['slug' => 'ginger-wigs', 'name' => 'GINGER WIGS', 'description' => 'Vibrant Ginger, Copper & Spice Orange Human Hair Lace Wigs.'],
+        ['slug' => 'kinky-wigs', 'name' => 'KINKY WIGS', 'description' => 'Natural Kinky Curly & Kinky Straight Textured Human Hair Wigs.'],
+        ['slug' => 'ombre-wigs', 'name' => 'OMBRE WIGS', 'description' => 'Seamless Two-Tone & Rooted Ombre Human Hair Lace Wigs.'],
         ['slug' => 'closure-wigs', 'name' => 'Closure Lace Wigs', 'description' => '5x5, 7x6 & 4x4 HD Closure Wigs — natural parting, beginner-friendly fit.'],
         ['slug' => 'glueless-wigs', 'name' => 'Glueless Wear & Go', 'description' => 'Minimalist & Ready-to-Wear Glueless Wigs — breathable caps, zero adhesive needed.'],
         ['slug' => 'headband-vpart-wigs', 'name' => 'Headband & V/U-Part', 'description' => 'Quick Blend-In V-Part, U-Part & Headband Wigs — effortless everyday styling.'],
@@ -466,7 +483,7 @@ if ((str_ends_with($uri, '/replace-catalog') || $endpoint === 'replace-catalog')
     unset($prod);
     $saved = saveStoreState([
         'products' => $clean,
-        'catalogImportedKey' => 'hair_luvme_v2',
+        'catalogImportedKey' => 'hair_colors_v3',
     ]);
     sendJson(200, ['success' => true, 'total' => count($saved['products']), 'data' => $saved['products']]);
 }

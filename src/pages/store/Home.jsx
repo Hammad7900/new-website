@@ -378,7 +378,6 @@ export const Home = () => {
               const usedImages = new Set();
               return displayCollections
                 .filter((col) => (collectionCounts[col.slug?.toLowerCase()] ?? 0) > 0 || displayCollections.length <= 8)
-                .slice(0, 12)
                 .map((col, idx) => {
                   const img = getCollectionImage(col, allListedProducts, idx, usedImages);
                   const count = collectionCounts[col.slug?.toLowerCase()] ?? 0;
