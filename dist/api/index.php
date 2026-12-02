@@ -72,10 +72,29 @@ function loadStoreState() {
         'pendingWhopOrders' => [],
         'cjProductMappings' => [],
         'catalogImportedKey' => '',
+        'nextOrderNumber' => 1000,
     ];
     if (!is_file($path)) return $defaults;
     $state = json_decode(@file_get_contents($path), true);
     return is_array($state) ? array_merge($defaults, $state) : $defaults;
+}
+
+function allocateNextOrderNumber(&$state) {
+    $next = isset($state['nextOrderNumber']) ? (int)$state['nextOrderNumber'] : 1000;
+    if ($next < 1000) $next = 1000;
+    $used = [];
+    foreach (($state['orders'] ?? []) as $o) {
+        if (!empty($o['id'])) $used[(string)$o['id']] = true;
+    }
+    foreach (($state['pendingWhopOrders'] ?? []) as $po) {
+        if (!empty($po['id'])) $used[(string)$po['id']] = true;
+    }
+    while (!empty($used[(string)$next])) {
+        $next++;
+    }
+    $state['nextOrderNumber'] = $next + 1;
+    saveStoreState(['nextOrderNumber' => $state['nextOrderNumber']]);
+    return (string)$next;
 }
 
 function deduplicateProducts($items) {
@@ -802,8 +821,20 @@ if (str_ends_with($uri, '/orders')) {
         $allowedStatuses = ['PAYMENT_REVIEW', 'PAID', 'PLACED_ON_CJ', 'CJ ORDER CREATED', 'CJ Error', 'DISPATCHED'];
         $orderStatus = in_array($requestedStatus, $allowedStatuses, true) ? $requestedStatus : 'PAYMENT_REVIEW';
 
+        $requestedId = trim((string)($body['id'] ?? ''));
+        $existingOrderIdx = -1;
+        if ($requestedId !== '') {
+            foreach ($state['orders'] as $idx => $existingOrd) {
+                if (($existingOrd['id'] ?? '') === $requestedId) {
+                    $existingOrderIdx = $idx;
+                    break;
+                }
+            }
+        }
+        $assignedId = $requestedId !== '' ? $requestedId : allocateNextOrderNumber($state);
+
         $order = [
-            'id' => 'ORD-' . strtoupper(bin2hex(random_bytes(5))),
+            'id' => $assignedId,
             'createdAt' => gmdate('c'),
             'status' => $orderStatus,
             'customer' => $customer,
@@ -816,7 +847,17 @@ if (str_ends_with($uri, '/orders')) {
             'couponCode' => $couponCode ?: null,
             'paymentMethod' => $body['paymentMethod'] ?? 'Whop (awaiting manual verification)',
         ];
-        $state = saveStoreState(['orders' => array_merge([$order], $state['orders'])]);
+        if ($existingOrderIdx >= 0) {
+            // Preserve CJ fields if webhook already fulfilled this sequential order ID
+            $prev = $state['orders'][$existingOrderIdx];
+            if (!empty($prev['cjOrderId'])) $order['cjOrderId'] = $prev['cjOrderId'];
+            if (!empty($prev['cjTrackingNumber'])) $order['cjTrackingNumber'] = $prev['cjTrackingNumber'];
+            if (!empty($prev['cjStatus'])) $order['cjStatus'] = $prev['cjStatus'];
+            $state['orders'][$existingOrderIdx] = $order;
+            $state = saveStoreState(['orders' => $state['orders']]);
+        } else {
+            $state = saveStoreState(['orders' => array_merge([$order], $state['orders'])]);
+        }
 
         // ── Email notification to admin ──────────────────────────────────────
         $adminEmail = $state['contactEmail'] ?? '';
@@ -830,7 +871,10 @@ if (str_ends_with($uri, '/orders')) {
             $orderTotal = number_format($order['total'], 2);
             $orderSubtotal = number_format($order['subtotal'], 2);
             $orderShipping = number_format($order['shipping'], 2);
-            $orderDiscount = $order['discountAmount'] > 0 ? "\n  Discount: -\$" . number_format($order['discountAmount'], 2) : '';
+            $couponTag = !empty($order['couponCode']) ? " ({$order['couponCode']})" : '';
+            $orderDiscount = ($order['discountAmount'] > 0 || !empty($order['couponCode']))
+                ? "\n  Discount{$couponTag}: -\$" . number_format((float)($order['discountAmount'] ?? 0), 2)
+                : '';
             $custName  = $customer['name'] ?? '';
             $custEmail = $customer['email'] ?? '';
             $custPhone = $customer['phone'] ?? 'N/A';
@@ -944,12 +988,12 @@ if (strpos($uri, 'create-whop-checkout') !== false || $endpoint === 'create-whop
     $accountId = 'biz_0DSMZeYhX5GeRy';
     $productId = 'prod_8lUVRU6hM1Bdo';
 
-    $orderId = !empty($body['orderId']) ? trim($body['orderId']) : ('ORD-' . strtoupper(bin2hex(random_bytes(4))));
-    $customerEmail = !empty($body['customerEmail']) ? trim($body['customerEmail']) : '';
-    $customerName  = !empty($body['customerName'])  ? trim($body['customerName'])  : '';
-
     // ── Pre-save order as PENDING_PAYMENT so it appears in admin even if customer never returns ──
     $state = loadStoreState();
+    $requestedOrderId = !empty($body['orderId']) ? trim((string)$body['orderId']) : '';
+    $orderId = (preg_match('/^\d{4,}$/', $requestedOrderId)) ? $requestedOrderId : allocateNextOrderNumber($state);
+    $customerEmail = !empty($body['customerEmail']) ? trim($body['customerEmail']) : '';
+    $customerName  = !empty($body['customerName'])  ? trim($body['customerName'])  : '';
     $pendingOrder = [
         'id'              => $orderId,
         'createdAt'       => gmdate('c'),
@@ -1575,6 +1619,7 @@ if (strpos($uri, 'whop-webhook') !== false || $endpoint === 'whop-webhook') {
             . ($order['shippingAddress']['country'] ?? '') . "\n\n"
             . "ITEMS\n" . str_repeat('-', 30) . "\n"
             . $itemLines . "\n"
+            . (!empty($order['couponCode']) ? "Discount Code : {$order['couponCode']} (-\$" . number_format((float)($order['discountAmount'] ?? 0), 2) . ")\n" : '')
             . "Total : \$" . number_format($order['total'], 2) . " USD\n";
         $mailHeaders = "From: orders@{$host}\r\nContent-Type: text/plain; charset=UTF-8\r\n";
         @mail($adminEmail, $mailSubject, $mailBody, $mailHeaders);
@@ -1584,7 +1629,7 @@ if (strpos($uri, 'whop-webhook') !== false || $endpoint === 'whop-webhook') {
     }
 
     // No matching pending order — build order from Whop webhook payload and auto-fulfill
-    $newOrderId = 'WH-' . strtoupper(substr(md5(($payId ?: $planId) . time()), 0, 8));
+    $newOrderId = allocateNextOrderNumber($state);
     $whopItems = [];
     if (!empty($data['line_items']) && is_array($data['line_items'])) {
         foreach ($data['line_items'] as $li) {
@@ -1778,7 +1823,7 @@ if (strpos($uri, 'sync-whop-orders') !== false || $endpoint === 'sync-whop-order
             $state['pendingWhopOrders'] = array_values(array_filter($state['pendingWhopOrders'], fn($p) => $p['id'] !== $matchedPending['id']));
         } else {
             $order = [
-                'id'              => 'ORD-' . strtoupper(substr($payId, -8)),
+                'id'              => allocateNextOrderNumber($state),
                 'createdAt'       => $pay['paid_at'] ?? $pay['created_at'] ?? gmdate('c'),
                 'status'          => 'PAID',
                 'customer'        => [

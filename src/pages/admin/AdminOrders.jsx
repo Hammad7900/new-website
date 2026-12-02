@@ -618,9 +618,18 @@ export const AdminOrders = () => {
                         <div className="font-semibold text-stone-900 font-serif text-sm">
                           ${order.total.toFixed(2)}
                         </div>
-                        {order.discountAmount > 0 && (
-                          <div className="text-[10px] text-emerald-600 font-medium">
-                            Saved ${order.discountAmount.toFixed(2)}
+                        {(order.couponCode || order.discountAmount > 0) && (
+                          <div className="mt-1 space-y-0.5">
+                            {order.couponCode && (
+                              <span className="inline-block px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-bold font-mono">
+                                Code: {order.couponCode}
+                              </span>
+                            )}
+                            {order.discountAmount > 0 && (
+                              <div className="text-[10px] text-emerald-600 font-medium">
+                                Saved ${order.discountAmount.toFixed(2)}
+                              </div>
+                            )}
                           </div>
                         )}
                       </td>
@@ -863,10 +872,10 @@ export const AdminOrders = () => {
                   <span>Subtotal</span>
                   <span>${selectedOrder.subtotal?.toFixed(2)}</span>
                 </div>
-                {selectedOrder.discountAmount > 0 && (
-                  <div className="flex justify-between text-emerald-700">
-                    <span>Discount ({selectedOrder.couponCode || 'Voucher'})</span>
-                    <span>-${selectedOrder.discountAmount?.toFixed(2)}</span>
+                {(selectedOrder.couponCode || selectedOrder.discountAmount > 0) && (
+                  <div className="flex justify-between text-emerald-700 font-semibold">
+                    <span>Discount Code ({selectedOrder.couponCode || 'Voucher'})</span>
+                    <span>-${Number(selectedOrder.discountAmount || 0).toFixed(2)}</span>
                   </div>
                 )}
                 <div className="flex justify-between">

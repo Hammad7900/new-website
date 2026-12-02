@@ -193,47 +193,48 @@ export const Home = () => {
   const [visibleCount, setVisibleCount] = useState(24);
 
   useEffect(() => {
+    let isMounted = true;
     fetchCollections()
-      .then((cols) => setCollections(cols || []))
+      .then((cols) => { if (isMounted) setCollections(cols || []); })
       .catch(() => {});
 
-    // Load all listed products once for marquee & accurate collection counts
+    setLoading(true);
+    setCatalogError('');
     fetchStoreProducts()
       .then((res) => {
-        if (res && Array.isArray(res.data)) {
+        if (isMounted && res && Array.isArray(res.data)) {
           setAllListedProducts(res.data);
+          setProducts(res.data);
         }
       })
-      .catch(() => {});
+      .catch((e) => {
+        console.error('Failed to load products', e);
+        if (isMounted) setCatalogError(e.message || 'Could not load products from the catalog.');
+      })
+      .finally(() => {
+        if (isMounted) setLoading(false);
+      });
+    return () => { isMounted = false; };
   }, []);
 
   useEffect(() => {
-    let isMounted = true;
-    async function loadData() {
-      setLoading(true);
-      setCatalogError('');
-      try {
-        const res = await fetchStoreProducts({
-          category: activeCategory === 'All' ? '' : activeCategory,
-          collection: activeCategory === 'All' ? '' : activeCategory,
-          search: searchQuery,
-        });
-        if (isMounted && res.data) {
-          setProducts(res.data);
-        }
-      } catch (e) {
-        console.error('Failed to load products', e);
-        if (isMounted) setCatalogError(e.message || 'Could not load products from the catalog.');
-      } finally {
-        if (isMounted) setLoading(false);
+    const cat = activeCategory.trim().toLowerCase();
+    const q = searchQuery.trim().toLowerCase();
+    const filtered = allListedProducts.filter((p) => {
+      if (cat && cat !== 'all') {
+        const pCol = (p.collectionSlug || '').trim().toLowerCase();
+        const pCat = (p.category || '').trim().toLowerCase();
+        if (pCol !== cat && pCat !== cat) return false;
       }
-    }
-    loadData();
+      if (q) {
+        const hay = `${p.name || ''} ${p.category || ''} ${p.collectionSlug || ''} ${p.sku || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+    setProducts(filtered);
     setVisibleCount(24);
-    return () => {
-      isMounted = false;
-    };
-  }, [activeCategory, searchQuery]);
+  }, [activeCategory, searchQuery, allListedProducts]);
 
   // Accurate counts across all collections
   const collectionCounts = React.useMemo(() => {
@@ -392,6 +393,8 @@ export const Home = () => {
                         <img
                           src={img}
                           alt={col.name}
+                          loading="lazy"
+                          decoding="async"
                           className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
                         />
                       </div>

@@ -114,7 +114,12 @@ export const Checkout = () => {
       }
       const payload = orderPayloadRef.current;
       if (payload) {
-        const saved = await saveOrder({ ...payload, status: 'PAID', paymentMethod: 'Whop (Embedded Confirmed)' });
+        const saved = await saveOrder({
+          ...payload,
+          ...(currentOrderId ? { id: currentOrderId } : {}),
+          status: 'PAID',
+          paymentMethod: 'Whop (Embedded Confirmed)',
+        });
         setConfirmedOrder(saved);
       }
       setStage('done');
@@ -181,8 +186,7 @@ export const Checkout = () => {
 
     const selectedCountryObj = ALL_COUNTRIES.find(c => c.code === country);
     const countryName = selectedCountryObj?.name || 'United States';
-    const orderId = `ORD-${Date.now().toString(36).toUpperCase()}`;
-    setCurrentOrderId(orderId);
+    let orderId = '';
 
     const orderPayload = {
       customer: { name: fullName.trim(), email: email.trim(), phone: phone.trim() || '' },
@@ -225,17 +229,21 @@ export const Checkout = () => {
         const d = await r.json();
         purchaseUrl = d?.purchase_url || null;
         planId = d?.id || '';
-        // Also send full order data to PHP for pre-save & webhook matching
-        fetch('/api/create-whop-checkout', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            amount: total, orderId, customerEmail: email.trim(), customerName: fullName.trim(),
-            customer: orderPayload.customer, shippingAddress: orderPayload.shippingAddress,
-            items: orderPayload.items, subtotal, shipping, discountAmount, couponCode: orderPayload.couponCode,
-            whopPlanIdToLink: d?.id,
-          }),
-        }).catch(() => {});
+        // Also send full order data to PHP for pre-save & sequential orderId (1000+) & webhook matching
+        try {
+          const preRes = await fetch('/api/create-whop-checkout', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              amount: total, orderId, customerEmail: email.trim(), customerName: fullName.trim(),
+              customer: orderPayload.customer, shippingAddress: orderPayload.shippingAddress,
+              items: orderPayload.items, subtotal, shipping, discountAmount, couponCode: orderPayload.couponCode,
+              whopPlanIdToLink: d?.id,
+            }),
+          });
+          const preData = await preRes.json().catch(() => ({}));
+          if (preData?.orderId) orderId = String(preData.orderId);
+        } catch (_) {}
       }
     } catch (_) {}
 
@@ -255,6 +263,7 @@ export const Checkout = () => {
         if (d?.success && d?.checkoutUrl) {
           purchaseUrl = d.checkoutUrl;
           planId = d.planId || '';
+          if (d?.orderId) orderId = String(d.orderId);
         }
       } catch (_) {}
     }
@@ -273,11 +282,12 @@ export const Checkout = () => {
       }
     } catch (_) {}
 
+    setCurrentOrderId(orderId);
     setWhopPlanId(planId);
     if (!planId) setUseIframeFallback(true);
     setWhopUrl(purchaseUrl || '');
     setStage('paying');
-    startPolling(orderId);
+    if (orderId) startPolling(orderId);
   };
 
   // ── Empty cart ─────────────────────────────────────────────────────────────
@@ -309,7 +319,7 @@ export const Checkout = () => {
           </span>
           <h2 className="font-serif text-3xl sm:text-4xl text-stone-900 mt-4 mb-2">Thank you for your order</h2>
           <p className="text-stone-500 text-xs sm:text-sm max-w-md mx-auto mb-6">
-            Order <strong className="font-mono text-stone-900">{confirmedOrder.id}</strong> has been placed.
+            Order <strong className="font-mono text-stone-900">#{confirmedOrder.id}</strong> has been placed.
             A confirmation has been recorded for <strong>{confirmedOrder.customer?.email}</strong>.
           </p>
 
@@ -332,6 +342,12 @@ export const Checkout = () => {
                   </div>
                 ))}
               </div>
+              {(confirmedOrder.couponCode || confirmedOrder.discountAmount > 0) && (
+                <div className="border-t border-stone-200 mt-4 pt-3 flex justify-between items-center text-xs font-semibold text-emerald-700">
+                  <span>Discount Code ({confirmedOrder.couponCode || 'Promo'})</span>
+                  <span>-${Number(confirmedOrder.discountAmount || 0).toFixed(2)} USD</span>
+                </div>
+              )}
               <div className="border-t border-stone-200 mt-4 pt-3 flex justify-between items-center text-xs font-semibold text-stone-900">
                 <span>Total Paid</span>
                 <span className="font-serif text-base">${confirmedOrder.total?.toFixed(2)} USD</span>
