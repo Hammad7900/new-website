@@ -429,7 +429,6 @@ export const Checkout = () => {
                     }}
                   >
                     <CheckoutElement
-                      buyerEmail={email.trim()}
                       defaultValues={{
                         ...(phone.trim().startsWith('+') && /^\+[1-9]\d{6,14}$/.test(phone.replace(/[\s()-]/g, ''))
                           ? { phone: phone.replace(/[\s()-]/g, '') }
