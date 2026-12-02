@@ -6,7 +6,7 @@ export const Footer = () => (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-8 pb-10 border-b border-stone-800">
         <div>
-          <div className="font-serif text-2xl tracking-[0.25em] text-white font-semibold">A U R A</div>
+          <div className="font-serif text-2xl tracking-[0.18em] text-white font-semibold">curlygrily</div>
           <p className="text-stone-400 text-xs leading-relaxed mt-3 max-w-sm">
             Curated luxury goods, fine jewelry, and timeless atelier essentials with worldwide insured delivery.
           </p>
@@ -27,7 +27,7 @@ export const Footer = () => (
           </ul>
         </div>
       </div>
-      <div className="pt-6 text-xs text-stone-500">© {new Date().getFullYear()} AURA Atelier & Goods. All rights reserved.</div>
+      <div className="pt-6 text-xs text-stone-500">© {new Date().getFullYear()} curlygrily. All rights reserved.</div>
     </div>
   </footer>
 );

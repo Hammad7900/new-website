@@ -841,7 +841,7 @@ if (str_ends_with($uri, '/orders')) {
             $shipCountry = $address['country'] ?? '';
             $statusLabel = $orderStatus === 'PAID' ? 'PAID ✓' : 'PAYMENT REVIEW (verify in Whop)';
             $mailSubject = "🛍 New Order {$order['id']} — \${$orderTotal} USD";
-            $mailBody = "NEW ORDER RECEIVED — AURA LUXURY\n"
+            $mailBody = "NEW ORDER RECEIVED — curlygrily\n"
                 . str_repeat('=', 50) . "\n\n"
                 . "Order ID  : {$order['id']}\n"
                 . "Date      : " . date('Y-m-d H:i:s') . " UTC\n"
@@ -879,7 +879,7 @@ if (str_ends_with($uri, '/orders')) {
                 $lineTotal = round((float)$it['price'] * (int)$it['quantity'], 2);
                 $itemLinesCust .= "  - {$it['name']} x{$it['quantity']}  \$" . number_format($lineTotal, 2) . "\n";
             }
-            $custSubject = "Order Confirmed — {$order['id']} | AURA LUXURY";
+            $custSubject = "Order Confirmed — {$order['id']} | curlygrily";
             $custBody = "Thank you for your order, {$customer['name']}!\n\n"
                 . "Your order has been received and payment is being verified.\n\n"
                 . "ORDER SUMMARY\n" . str_repeat('-', 30) . "\n"
@@ -896,7 +896,7 @@ if (str_ends_with($uri, '/orders')) {
                 . "{$address['country']}\n\n"
                 . "We will notify you once your order is dispatched.\n"
                 . "For any questions, reply to this email or visit our store.\n\n"
-                . "— AURA LUXURY Team\n";
+                . "— curlygrily Team\n";
             $custHeaders  = "From: orders@{$host2}\r\n";
             $custHeaders .= "Content-Type: text/plain; charset=UTF-8\r\n";
             @mail($custEmail2, $custSubject, $custBody, $custHeaders);
@@ -1559,7 +1559,7 @@ if (strpos($uri, 'whop-webhook') !== false || $endpoint === 'whop-webhook') {
             ? "CJ Auto-Fulfillment: CREATED ({$cjResult['cjOrderId']})"
             : "CJ Auto-Fulfillment: PENDING MANUAL CHECK (" . ($cjResult['error'] ?? 'unknown error') . ")";
         $mailSubject = "✅ PAID Order {$order['id']} — \$" . number_format($order['total'], 2) . " USD";
-        $mailBody = "NEW PAID ORDER — AURA LUXURY\n"
+        $mailBody = "NEW PAID ORDER — curlygrily\n"
             . str_repeat('=', 50) . "\n\n"
             . "Order ID : {$order['id']}\n"
             . "Date     : " . date('Y-m-d H:i:s') . " UTC\n"

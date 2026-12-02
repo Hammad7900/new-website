@@ -77,11 +77,11 @@ export const Navbar = () => {
             {/* Brand Logo */}
             <div className="flex-1 lg:flex-none text-center">
               <Link to="/" className="inline-block group">
-                <span className="font-serif text-2xl sm:text-3xl tracking-[0.25em] text-stone-900 font-semibold block transition-transform group-hover:scale-[1.01]">
-                  A U R A
+                <span className="font-serif text-2xl sm:text-3xl tracking-[0.18em] text-stone-900 font-semibold block transition-transform group-hover:scale-[1.01]">
+                  curlygrily
                 </span>
                 <span className="text-[9px] tracking-[0.35em] text-stone-400 uppercase -mt-0.5 block font-medium">
-                  Atelier & Goods
+                  Hair & Wigs
                 </span>
               </Link>
             </div>

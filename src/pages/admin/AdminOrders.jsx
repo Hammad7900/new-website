@@ -456,7 +456,7 @@ export const AdminOrders = () => {
               <div className="mt-3 pt-3 border-t border-stone-100 flex items-center justify-between">
                 <div className="flex space-x-2">
                   {ab.email && (
-                    <a href={`mailto:${ab.email}?subject=Your AURA Order&body=Hi ${ab.name},%0D%0A%0D%0AWe noticed you left items in your cart. We'd love to help you complete your order!%0D%0A%0D%0AItems: ${ab.cartSummary}%0D%0ATotal: $${ab.total}%0D%0A%0D%0AVisit us at your convenience.%0D%0A%0D%0AAURA Luxury Team`}
+                    <a href={`mailto:${ab.email}?subject=Your curlygrily Order&body=Hi ${ab.name},%0D%0A%0D%0AWe noticed you left items in your cart. We'd love to help you complete your order!%0D%0A%0D%0AItems: ${ab.cartSummary}%0D%0ATotal: $${ab.total}%0D%0A%0D%0AVisit us at your convenience.%0D%0A%0D%0AAURA Luxury Team`}
                       className="flex items-center space-x-1.5 px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-lg transition-colors">
                       <Mail className="w-3 h-3" /><span>Email Customer</span>
                     </a>

@@ -2,8 +2,8 @@
 // Central configuration for brand, pricing formula, Whop payment, and defaults
 
 export const BRAND = {
-  name: 'AURA Atelier & Goods',
-  shortName: 'AURA',
+  name: 'curlygrily',
+  shortName: 'curlygrily',
   tagline: 'Curated Luxury. Direct Origin.',
   email: 'concierge@auraatelier.com',
   phone: '+1 (800) AURA-LUX',
