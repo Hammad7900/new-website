@@ -157,51 +157,40 @@ const DEFAULT_COLLECTIONS = [
   },
 ];
 
-const REVIEWS = [
+const HAIR_PROMISES = [
   {
-    name: 'Serena Sterling',
-    location: 'Atlanta, USA',
-    stars: 5,
-    item: '13x6 HD Lace Raw Virgin Body Wave Wig',
-    quote:
-      'The HD lace is completely invisible on my skin! Bleached knots were micro-fine and hair was silky with zero shedding. Arrived in a luxury satin bag with tracked dispatch.',
+    title: '100% Virgin Human Hair',
+    subtitle: 'Unprocessed & Tangle-Free',
+    description: 'Soft, full-cuticle strands that wash cleanly, hold curls, and handle heat styling effortlessly.',
   },
   {
-    name: 'Nathalie Mensah',
-    location: 'London, UK',
-    stars: 5,
-    item: 'Glueless 3D Wear & Go Pre-Plucked Wig',
-    quote:
-      'Literally took 30 seconds to put on with zero glue. The elastic band keeps it snug and the hairline is pre-plucked to absolute perfection. 10/10 quality.',
+    title: 'Invisible HD Lace',
+    subtitle: 'Pre-Plucked Natural Hairline',
+    description: 'Ultra-thin transparent lace designed to melt seamlessly into every skin tone with minimal effort.',
   },
   {
-    name: 'Julian Vance',
-    location: 'Zurich, Switzerland',
-    stars: 5,
-    item: 'Chronograph Timepiece',
-    quote:
-      'The finish and weight of the watch exceeded all expectations. Fast insured delivery and the encrypted checkout was completely frictionless.',
+    title: 'Glueless Comfort Cap',
+    subtitle: 'Breathable Wear & Go',
+    description: 'Adjustable elastic bands and hidden drawstring fit keep your wig secure all day without adhesive.',
   },
   {
-    name: 'Elena Rostova',
-    location: 'Dubai, UAE',
-    stars: 5,
-    item: 'Pure Gold Accent Body Chain',
-    quote:
-      'Flawless packaging and tracked courier update at every step. A true luxury shopping experience on mobile.',
+    title: 'Insured Express Dispatch',
+    subtitle: 'Trackable Worldwide Delivery',
+    description: 'Every order is quality-checked before dispatch with real-time tracking from our fulfillment center.',
   },
 ];
 
 export const Home = () => {
   const navigate = useNavigate();
   const [allListedProducts, setAllListedProducts] = useState([]);
-  const [products, setProducts] = useState([]); // eslint-disable-line
+  const [products, setProducts] = useState([]);
   const [collections, setCollections] = useState([]);
-  const [loading, setLoading] = useState(true); // eslint-disable-line
-  const [catalogError, setCatalogError] = useState(''); // eslint-disable-line
-  const [activeCategory, setActiveCategory] = useState('All'); // eslint-disable-line
-  const [searchQuery, setSearchQuery] = useState(''); // eslint-disable-line
-  const [sortBy, setSortBy] = useState('popular'); // eslint-disable-line
+  const [loading, setLoading] = useState(true);
+  const [catalogError, setCatalogError] = useState('');
+  const [activeCategory, setActiveCategory] = useState('All');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [sortBy, setSortBy] = useState('popular');
+  const [visibleCount, setVisibleCount] = useState(24);
 
   useEffect(() => {
     fetchCollections()
@@ -240,6 +229,7 @@ export const Home = () => {
       }
     }
     loadData();
+    setVisibleCount(24);
     return () => {
       isMounted = false;
     };
@@ -364,128 +354,221 @@ export const Home = () => {
         </section>
       )}
 
-      {/* 3. Shopify-Style Collections Showcase Section (Shows ALL Admin Collections) */}
-      <section id="collections" className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 sm:py-20 border-b border-stone-200">
-        <div className="flex flex-col sm:flex-row sm:items-end justify-between mb-10 gap-4">
-          <div>
-            <div className="flex items-center space-x-2 text-amber-700 text-xs font-semibold uppercase tracking-widest mb-1.5">
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>Curated Departments</span>
+      {/* 3. Luvme-Style Shop By Category Strip */}
+      <section className="bg-white border-b border-stone-200/80 py-12">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+          <div className="flex items-end justify-between mb-7">
+            <div>
+              <span className="text-[11px] font-bold uppercase tracking-widest text-amber-700">
+                Shop By Style
+              </span>
+              <h2 className="font-serif text-2xl sm:text-3xl text-stone-900 mt-1">
+                Explore Wig & Hair Collections
+              </h2>
             </div>
-            <h2 className="font-serif text-3xl sm:text-4xl text-stone-900 tracking-tight">
-              Featured Collections
-            </h2>
+            <a href="#catalog" className="text-xs font-semibold text-stone-600 hover:text-stone-900 flex items-center gap-1">
+              <span>View All ({allListedProducts.length})</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </a>
           </div>
-          <p className="text-xs sm:text-sm text-stone-500 max-w-sm">
-            Tap any collection below to view all pieces curated inside that department.
-          </p>
-        </div>
 
-        {/* Dynamic Grid showing every collection with its matched or uploaded photo */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
-          {(() => {
-            const usedImages = new Set();
-            return displayCollections.map((col, idx) => {
-              const img = getCollectionImage(col, allListedProducts, idx, usedImages);
-            const desc = col.description || 'Curated luxury pieces selected for our atelier catalog.';
-            const count = collectionCounts[col.slug?.toLowerCase()] ?? 0;
-            const isSelected = activeCategory.toLowerCase() === (col.slug || '').toLowerCase();
-
-            return (
-              <div
-                key={col.slug || col.id || idx}
-                onClick={() => handleSelectCollectionCard(col.slug || col.name)}
-                className={`group relative rounded-3xl overflow-hidden cursor-pointer bg-stone-900 border shadow-xs hover-3d-card h-80 flex flex-col justify-end p-6 ${
-                  isSelected ? 'border-amber-400 ring-2 ring-amber-400/40' : 'border-stone-200/60'
-                }`}
-              >
-                {/* Background Image with Smooth Zoom */}
-                <div className="absolute inset-0 z-0">
-                  <img
-                    src={img}
-                    alt={col.name}
-                    className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-110 opacity-80 group-hover:opacity-65"
-                  />
-                  <div className="absolute inset-0 bg-gradient-to-t from-stone-950 via-stone-950/45 to-transparent" />
-                </div>
-
-                {/* Content Overlay */}
-                <div className="relative z-10 space-y-2">
-                  <div className="inline-flex items-center space-x-1.5 px-2.5 py-0.5 rounded-full bg-stone-900/85 backdrop-blur-xs border border-white/20 text-white text-[10px] font-bold uppercase tracking-wider">
-                    <span>{count > 0 ? `${count} item${count === 1 ? '' : 's'}` : 'Atelier Curated'}</span>
-                  </div>
-
-                  <h3 className="font-serif text-xl sm:text-2xl text-white font-medium group-hover:text-amber-300 transition-colors">
-                    {col.name}
-                  </h3>
-
-                  <p className="text-stone-300 text-xs line-clamp-2 font-light">
-                    {desc}
-                  </p>
-
-                  <div className="pt-2 flex items-center text-xs font-bold uppercase tracking-wider text-amber-400 group-hover:translate-x-1.5 transition-transform">
-                    <span>Open Collection</span>
-                    <ArrowRight className="w-3.5 h-3.5 ml-1.5" />
-                  </div>
-                </div>
-              </div>
-            );
-            });
-          })()}
+          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-4">
+            {(() => {
+              const usedImages = new Set();
+              return displayCollections
+                .filter((col) => (collectionCounts[col.slug?.toLowerCase()] ?? 0) > 0 || displayCollections.length <= 8)
+                .slice(0, 12)
+                .map((col, idx) => {
+                  const img = getCollectionImage(col, allListedProducts, idx, usedImages);
+                  const count = collectionCounts[col.slug?.toLowerCase()] ?? 0;
+                  return (
+                    <button
+                      key={col.slug || col.id || idx}
+                      type="button"
+                      onClick={() => handleSelectCollectionCard(col.slug || col.name)}
+                      className="group text-center flex flex-col items-center cursor-pointer"
+                    >
+                      <div className="w-full aspect-square rounded-2xl overflow-hidden bg-stone-100 border border-stone-200/80 group-hover:border-amber-400 transition-all shadow-xs">
+                        <img
+                          src={img}
+                          alt={col.name}
+                          className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
+                        />
+                      </div>
+                      <h3 className="mt-2.5 text-xs sm:text-sm font-semibold text-stone-900 group-hover:text-amber-700 transition-colors line-clamp-1">
+                        {col.name}
+                      </h3>
+                      <span className="text-[10px] text-stone-500">
+                        {count > 0 ? `${count} styles` : 'Curated'}
+                      </span>
+                    </button>
+                  );
+                });
+            })()}
+          </div>
         </div>
       </section>
 
-
-
-      {/* 5. Client Testimonials & Reviews Section */}
-      <section className="bg-white py-20 border-y border-stone-200">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="text-center max-w-2xl mx-auto mb-14">
-            <div className="inline-flex items-center space-x-1 text-amber-500 mb-2">
-              {[...Array(5)].map((_, i) => (
-                <Star key={i} className="w-4 h-4 fill-amber-400 text-amber-400" />
-              ))}
+      {/* 4. Signature Catalog with Collection Tabs, Search & Load More */}
+      <section id="catalog" className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-14 sm:py-18 border-b border-stone-200">
+        <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-8">
+          <div>
+            <div className="flex items-center space-x-2 text-amber-700 text-xs font-semibold uppercase tracking-widest mb-1.5">
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>Full Boutique Catalog</span>
             </div>
             <h2 className="font-serif text-3xl sm:text-4xl text-stone-900 tracking-tight">
-              Client Testimonials
+              {activeCollectionObj ? activeCollectionObj.name : 'All Signature Hair & Wigs'}
             </h2>
-            <p className="text-xs sm:text-sm text-stone-500 mt-2">
-              Discover authentic impressions from collectors and patrons worldwide.
-            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="relative flex-1 sm:w-64">
+              <Search className="w-4 h-4 text-stone-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search lace, length, texture..."
+                className="w-full pl-9 pr-8 py-2.5 text-xs bg-white border border-stone-200 rounded-full focus:outline-none focus:border-stone-900"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-stone-400 hover:text-stone-700"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            <select
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value)}
+              className="px-4 py-2.5 text-xs bg-white border border-stone-200 rounded-full text-stone-700 font-medium focus:outline-none focus:border-stone-900 cursor-pointer"
+            >
+              <option value="popular">Sort: Featured</option>
+              <option value="price-asc">Price: Low to High</option>
+              <option value="price-desc">Price: High to Low</option>
+            </select>
+          </div>
+        </div>
+
+        {/* Collection Filter Pills */}
+        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-4 mb-6">
+          <button
+            type="button"
+            onClick={() => setActiveCategory('All')}
+            className={`shrink-0 px-4 py-2 rounded-full text-xs font-semibold transition-all cursor-pointer ${
+              activeCategory === 'All'
+                ? 'bg-stone-900 text-white shadow-xs'
+                : 'bg-white border border-stone-200 text-stone-600 hover:border-stone-400'
+            }`}
+          >
+            All ({allListedProducts.length})
+          </button>
+          {displayCollections.map((col) => {
+            const slug = col.slug || col.name;
+            const count = collectionCounts[(col.slug || '').toLowerCase()] ?? 0;
+            if (count === 0) return null;
+            const isActive = activeCategory.toLowerCase() === slug.toLowerCase();
+            return (
+              <button
+                key={slug}
+                type="button"
+                onClick={() => setActiveCategory(slug)}
+                className={`shrink-0 px-4 py-2 rounded-full text-xs font-semibold transition-all cursor-pointer ${
+                  isActive
+                    ? 'bg-stone-900 text-white shadow-xs'
+                    : 'bg-white border border-stone-200 text-stone-600 hover:border-stone-400'
+                }`}
+              >
+                {col.name} ({count})
+              </button>
+            );
+          })}
+        </div>
+
+        {catalogError && (
+          <div className="mb-6 p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-700 text-xs">
+            {catalogError}
+          </div>
+        )}
+
+        {loading ? (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
+            {[...Array(8)].map((_, i) => (
+              <div key={i} className="bg-white border border-stone-200 rounded-3xl p-4 animate-pulse">
+                <div className="aspect-square bg-stone-100 rounded-2xl mb-4" />
+                <div className="h-4 bg-stone-100 rounded w-3/4 mb-2" />
+                <div className="h-4 bg-stone-100 rounded w-1/3" />
+              </div>
+            ))}
+          </div>
+        ) : sortedProducts.length === 0 ? (
+          <div className="text-center py-16 bg-white rounded-3xl border border-stone-200">
+            <p className="text-sm text-stone-500 mb-4">No matching styles found for your filter.</p>
+            <button
+              type="button"
+              onClick={() => { setActiveCategory('All'); setSearchQuery(''); }}
+              className="px-6 py-2.5 rounded-full bg-stone-900 text-white text-xs font-semibold uppercase tracking-wider cursor-pointer"
+            >
+              Reset Filters
+            </button>
+          </div>
+        ) : (
+          <>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
+              {sortedProducts.slice(0, visibleCount).map((prod) => (
+                <ProductCard key={prod.id} product={prod} />
+              ))}
+            </div>
+
+            {visibleCount < sortedProducts.length && (
+              <div className="mt-10 text-center">
+                <button
+                  type="button"
+                  onClick={() => setVisibleCount((c) => c + 24)}
+                  className="px-8 py-3.5 rounded-full bg-stone-900 hover:bg-black text-white text-xs font-semibold uppercase tracking-widest transition-all shadow-sm cursor-pointer"
+                >
+                  Load More Styles ({sortedProducts.length - visibleCount} remaining)
+                </button>
+              </div>
+            )}
+          </>
+        )}
+      </section>
+
+      {/* 5. Hair Quality & Comfort Promise (No external reviews) */}
+      <section className="bg-white py-16 border-b border-stone-200">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+          <div className="text-center max-w-2xl mx-auto mb-12">
+            <span className="text-xs font-semibold uppercase tracking-widest text-amber-700">
+              Our Quality Standard
+            </span>
+            <h2 className="font-serif text-3xl sm:text-4xl text-stone-900 tracking-tight mt-1.5">
+              Crafted for Natural Everyday Wear
+            </h2>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
-            {REVIEWS.map((rev, i) => (
+            {HAIR_PROMISES.map((item, i) => (
               <div
                 key={i}
-                className="bg-[#faf8f5] border border-stone-200/80 rounded-3xl p-6 flex flex-col justify-between hover-3d-card relative"
+                className="bg-[#faf8f5] border border-stone-200/80 rounded-3xl p-6 flex flex-col justify-between hover-3d-card"
               >
-                <Quote className="w-8 h-8 text-stone-200 absolute top-5 right-5" />
-                <div className="space-y-3 z-10">
-                  <div className="flex items-center space-x-1">
-                    {[...Array(rev.stars)].map((_, idx) => (
-                      <Star key={idx} className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
-                    ))}
+                <div className="space-y-2.5">
+                  <div className="w-9 h-9 rounded-full bg-amber-100 text-amber-700 flex items-center justify-center">
+                    <CheckCircle2 className="w-4 h-4" />
                   </div>
-                  <p className="text-stone-700 text-xs sm:text-sm leading-relaxed italic">
-                    "{rev.quote}"
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-amber-700">
+                    {item.subtitle}
+                  </div>
+                  <h3 className="font-serif text-lg text-stone-900">{item.title}</h3>
+                  <p className="text-stone-600 text-xs leading-relaxed">
+                    {item.description}
                   </p>
-                </div>
-
-                <div className="pt-4 mt-4 border-t border-stone-200/60 z-10">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <div className="font-semibold text-stone-900 text-xs">{rev.name}</div>
-                      <div className="text-[10px] text-stone-400">{rev.location}</div>
-                    </div>
-                    <div className="flex items-center space-x-1 text-[10px] text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full font-medium">
-                      <CheckCircle2 className="w-3 h-3 text-emerald-600" />
-                      <span>Verified</span>
-                    </div>
-                  </div>
-                  <div className="text-[10px] text-stone-500 mt-1 font-mono truncate">
-                    Purchased: {rev.item}
-                  </div>
                 </div>
               </div>
             ))}

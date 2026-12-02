@@ -96,7 +96,7 @@ function deduplicateProducts($items) {
 }
 
 function maybeApplyCatalogImport($state) {
-    $importKey = 'hair_168_v1';
+    $importKey = 'hair_luvme_v2';
     $importFile = __DIR__ . '/import_catalog.json';
     if (($state['catalogImportedKey'] ?? '') === $importKey || !is_file($importFile)) {
         return $state;
@@ -105,13 +105,42 @@ function maybeApplyCatalogImport($state) {
     if (!is_array($decoded) || count($decoded) === 0) {
         return $state;
     }
-    $clean = deduplicateProducts($decoded);
+
+    // Merge existing store products first (preserves any CJ VIDs & live items) + new catalog, deduplicated
+    $existingProducts = is_array($state['products'] ?? null) ? $state['products'] : [];
+    $clean = deduplicateProducts(array_merge($existingProducts, $decoded));
     foreach ($clean as &$prod) {
         if (empty($prod['listedAt'])) $prod['listedAt'] = gmdate('c');
     }
     unset($prod);
+
+    // Ensure new hair collections exist without altering or removing any existing collections
+    $collections = is_array($state['collections'] ?? null) ? $state['collections'] : [];
+    $existingSlugs = [];
+    foreach ($collections as $c) {
+        if (!empty($c['slug'])) $existingSlugs[strtolower(trim($c['slug']))] = true;
+    }
+    $newCollections = [
+        ['slug' => 'closure-wigs', 'name' => 'Closure Lace Wigs', 'description' => '5x5, 7x6 & 4x4 HD Closure Wigs — natural parting, beginner-friendly fit.'],
+        ['slug' => 'glueless-wigs', 'name' => 'Glueless Wear & Go', 'description' => 'Minimalist & Ready-to-Wear Glueless Wigs — breathable caps, zero adhesive needed.'],
+        ['slug' => 'headband-vpart-wigs', 'name' => 'Headband & V/U-Part', 'description' => 'Quick Blend-In V-Part, U-Part & Headband Wigs — effortless everyday styling.'],
+        ['slug' => 'highlight-braided-wigs', 'name' => 'Highlights & Braided', 'description' => 'Honey Blonde, Balayage Highlights & Hand-Braided Lace Wigs.'],
+    ];
+    foreach ($newCollections as $nc) {
+        if (empty($existingSlugs[$nc['slug']])) {
+            $collections[] = [
+                'id' => 'col-' . $nc['slug'],
+                'slug' => $nc['slug'],
+                'name' => $nc['name'],
+                'description' => $nc['description'],
+                'image' => '',
+            ];
+        }
+    }
+
     return saveStoreState([
         'products' => $clean,
+        'collections' => $collections,
         'catalogImportedKey' => $importKey,
     ]);
 }
@@ -418,7 +447,7 @@ if ((str_ends_with($uri, '/replace-catalog') || $endpoint === 'replace-catalog')
     unset($prod);
     $saved = saveStoreState([
         'products' => $clean,
-        'catalogImportedKey' => 'hair_168_v1',
+        'catalogImportedKey' => 'hair_luvme_v2',
     ]);
     sendJson(200, ['success' => true, 'total' => count($saved['products']), 'data' => $saved['products']]);
 }
