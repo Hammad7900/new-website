@@ -21,7 +21,7 @@ export const WHOP = {
   planId: 'plan_Nw9OfcyHAA0zJ',
   checkoutUrl: null, // Always use dynamic plan — never use fixed $1 plan
   productUrl: 'https://whop.com/dev-portfolio-services-950777/order-payment-0e/',
-  apiKey: 'apik_J6aTnjsiggCFX_C8592368_C_58defc2d1f80a9c074d06c70a72fc4f60922cad7677484572e601ca96bef97',
+  apiKey: 'apik_qYfDyFfYthB1i_C8592368_C_1ba510a01ebb7f0cca4d7d584f3474b14216ff746a6cfeb7b8b0b1a4004057',
   accountId: 'biz_0DSMZeYhX5GeRy',
   productId: 'prod_8lUVRU6hM1Bdo',
 };

@@ -1265,7 +1265,7 @@ if (strpos($uri, 'create-whop-checkout') !== false || $endpoint === 'create-whop
     }
 
     // Official Whop credentials
-    $whopApiKey = 'apik_J6aTnjsiggCFX_C8592368_C_58defc2d1f80a9c074d06c70a72fc4f60922cad7677484572e601ca96bef97';
+    $whopApiKey = 'apik_qYfDyFfYthB1i_C8592368_C_1ba510a01ebb7f0cca4d7d584f3474b14216ff746a6cfeb7b8b0b1a4004057';
     $accountId = 'biz_0DSMZeYhX5GeRy';
     $productId = 'prod_8lUVRU6hM1Bdo';
 
@@ -2074,7 +2074,7 @@ if (strpos($uri, 'pending-orders') !== false || $endpoint === 'pending-orders') 
 
 // Route: /api/sync-whop-orders (Fetch confirmed payments directly from Whop v1 API and import missing orders)
 if (strpos($uri, 'sync-whop-orders') !== false || $endpoint === 'sync-whop-orders') {
-    $whopKey = 'apik_J6aTnjsiggCFX_C8592368_C_58defc2d1f80a9c074d06c70a72fc4f60922cad7677484572e601ca96bef97';
+    $whopKey = 'apik_qYfDyFfYthB1i_C8592368_C_1ba510a01ebb7f0cca4d7d584f3474b14216ff746a6cfeb7b8b0b1a4004057';
     $whopRes = sendGet('https://api.whop.com/api/v1/payments', [
         'Authorization: Bearer ' . $whopKey
     ]);
@@ -2404,7 +2404,7 @@ if (strpos($uri, 'sync-tracking') !== false || $endpoint === 'sync-tracking') {
     $targetOrderId = trim((string)($body['orderId'] ?? $_GET['orderId'] ?? ''));
     $manualTracking = trim((string)($body['trackingNumber'] ?? ''));
 
-    $whopKey = 'apik_J6aTnjsiggCFX_C8592368_C_58defc2d1f80a9c074d06c70a72fc4f60922cad7677484572e601ca96bef97';
+    $whopKey = 'apik_qYfDyFfYthB1i_C8592368_C_1ba510a01ebb7f0cca4d7d584f3474b14216ff746a6cfeb7b8b0b1a4004057';
     $whopCompanyId = 'biz_0DSMZeYhX5GeRy';
     $cjToken = getAccessToken($CJ_API_KEY);
 
