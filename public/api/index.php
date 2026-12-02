@@ -70,10 +70,50 @@ function loadStoreState() {
         'inquiries' => [],
         'abandonedCheckouts' => [],
         'pendingWhopOrders' => [],
+        'cjProductMappings' => [],
+        'catalogImportedKey' => '',
     ];
     if (!is_file($path)) return $defaults;
     $state = json_decode(@file_get_contents($path), true);
     return is_array($state) ? array_merge($defaults, $state) : $defaults;
+}
+
+function deduplicateProducts($items) {
+    $seenIds = [];
+    $seenNames = [];
+    $out = [];
+    foreach ($items as $p) {
+        if (!is_array($p)) continue;
+        $pid = trim((string)($p['id'] ?? ''));
+        $normName = strtolower(preg_replace('/\s+/', ' ', trim((string)($p['name'] ?? ''))));
+        if ($pid === '' || $normName === '') continue;
+        if (isset($seenIds[$pid]) || isset($seenNames[$normName])) continue;
+        $seenIds[$pid] = true;
+        $seenNames[$normName] = true;
+        $out[] = $p;
+    }
+    return $out;
+}
+
+function maybeApplyCatalogImport($state) {
+    $importKey = 'hair_168_v1';
+    $importFile = __DIR__ . '/import_catalog.json';
+    if (($state['catalogImportedKey'] ?? '') === $importKey || !is_file($importFile)) {
+        return $state;
+    }
+    $decoded = json_decode(@file_get_contents($importFile), true);
+    if (!is_array($decoded) || count($decoded) === 0) {
+        return $state;
+    }
+    $clean = deduplicateProducts($decoded);
+    foreach ($clean as &$prod) {
+        if (empty($prod['listedAt'])) $prod['listedAt'] = gmdate('c');
+    }
+    unset($prod);
+    return saveStoreState([
+        'products' => $clean,
+        'catalogImportedKey' => $importKey,
+    ]);
 }
 
 function mapCjProductDetail($item, $productId, $price) {
@@ -362,9 +402,30 @@ if (str_ends_with($uri, '/collections') || $endpoint === 'collections') {
     sendJson(405, ['success' => false, 'error' => 'GET, POST, or DELETE required.']);
 }
 
+// Bulk catalog replace (admin only, deduplicated, preserves all collections & orders)
+if ((str_ends_with($uri, '/replace-catalog') || $endpoint === 'replace-catalog') && $_SERVER['REQUEST_METHOD'] === 'POST') {
+    if (!adminPasswordIsValid($ADMIN_PASSWORD)) sendJson(401, ['success' => false, 'error' => 'Administrator authentication required.']);
+    $body = json_decode(file_get_contents('php://input'), true) ?: [];
+    $items = $body['products'] ?? null;
+    if (!is_array($items)) {
+        $importFile = __DIR__ . '/import_catalog.json';
+        $items = is_file($importFile) ? (json_decode(@file_get_contents($importFile), true) ?: []) : [];
+    }
+    $clean = deduplicateProducts($items);
+    foreach ($clean as &$prod) {
+        if (empty($prod['listedAt'])) $prod['listedAt'] = gmdate('c');
+    }
+    unset($prod);
+    $saved = saveStoreState([
+        'products' => $clean,
+        'catalogImportedKey' => 'hair_168_v1',
+    ]);
+    sendJson(200, ['success' => true, 'total' => count($saved['products']), 'data' => $saved['products']]);
+}
+
 // The public storefront reads only products explicitly listed by the admin.
 if (str_ends_with($uri, '/store-products') || $endpoint === 'store-products') {
-    $state = loadStoreState();
+    $state = maybeApplyCatalogImport(loadStoreState());
     if ($_SERVER['REQUEST_METHOD'] === 'GET') {
         $products = array_values($state['products']);
         $id = trim((string)($_GET['id'] ?? ''));
@@ -420,7 +481,7 @@ if (str_ends_with($uri, '/store-products') || $endpoint === 'store-products') {
         if ($collectionSlug !== '') {
             $product['collectionSlug'] = $collectionSlug;
         }
-        $state = saveStoreState(['products' => array_merge($state['products'], [$product])]);
+        $state = saveStoreState(['products' => deduplicateProducts(array_merge([$product], $state['products']))]);
         sendJson(200, ['success' => true, 'product' => $product]);
     }
     if ($_SERVER['REQUEST_METHOD'] === 'DELETE') {
@@ -646,7 +707,7 @@ if (strpos($uri, 'check-order-status') !== false || $endpoint === 'check-order-s
     // Check confirmed orders first
     foreach ($state['orders'] as $o) {
         if ($o['id'] === $orderId) {
-            sendJson(200, ['success' => true, 'status' => $o['status'], 'paid' => in_array($o['status'], ['PAID','PLACED_ON_CJ','DISPATCHED']), 'order' => $o]);
+            sendJson(200, ['success' => true, 'status' => $o['status'], 'paid' => in_array($o['status'], ['PAID','PLACED_ON_CJ','CJ ORDER CREATED','CJ Error','DISPATCHED']), 'order' => $o]);
         }
     }
     // Check pending
@@ -709,7 +770,7 @@ if (str_ends_with($uri, '/orders')) {
         }
         // Determine order status — if already marked PAID by checkout flow, honor it
         $requestedStatus = $body['status'] ?? 'PAYMENT_REVIEW';
-        $allowedStatuses = ['PAYMENT_REVIEW', 'PAID', 'PLACED_ON_CJ', 'DISPATCHED'];
+        $allowedStatuses = ['PAYMENT_REVIEW', 'PAID', 'PLACED_ON_CJ', 'CJ ORDER CREATED', 'CJ Error', 'DISPATCHED'];
         $orderStatus = in_array($requestedStatus, $allowedStatuses, true) ? $requestedStatus : 'PAYMENT_REVIEW';
 
         $order = [
@@ -817,7 +878,7 @@ if (str_ends_with($uri, '/orders')) {
     if ($_SERVER['REQUEST_METHOD'] === 'PATCH') {
         if (!adminPasswordIsValid($ADMIN_PASSWORD)) sendJson(401, ['success' => false, 'error' => 'Administrator authentication required.']);
         $body = json_decode(file_get_contents('php://input'), true) ?: [];
-        $allowed = ['PAYMENT_REVIEW', 'PAID', 'PLACED_ON_CJ', 'DISPATCHED'];
+        $allowed = ['PAYMENT_REVIEW', 'PAID', 'PLACED_ON_CJ', 'CJ ORDER CREATED', 'CJ Error', 'DISPATCHED'];
         if (empty($body['id']) || !in_array($body['status'] ?? '', $allowed, true)) sendJson(400, ['success' => false, 'error' => 'Invalid order status update.']);
         $state = loadStoreState();
         $found = false;
@@ -943,37 +1004,491 @@ if (strpos($uri, 'create-whop-checkout') !== false || $endpoint === 'create-whop
     }
 }
 
+// Helper: Write CJ fulfillment debug logs to file and PHP error_log
+function logCjFulfillment($label, $data = null) {
+    $entry = '[' . date('Y-m-d H:i:s') . '] ' . $label;
+    if ($data !== null) {
+        $entry .= ' | ' . (is_string($data) ? $data : json_encode($data, JSON_UNESCAPED_SLASHES));
+    }
+    @file_put_contents(dirname(__DIR__) . '/cj-fulfillment.log', $entry . "\n", FILE_APPEND);
+    @error_log('[CJ Fulfillment] ' . $entry);
+}
+
+// Helper: Map 2-letter ISO code to full country name for CJ shippingCountry
+function countryCodeToName($code) {
+    $map = [
+        'US' => 'United States', 'GB' => 'United Kingdom', 'UK' => 'United Kingdom',
+        'CA' => 'Canada', 'AU' => 'Australia', 'PK' => 'Pakistan', 'AE' => 'United Arab Emirates',
+        'SA' => 'Saudi Arabia', 'DE' => 'Germany', 'FR' => 'France', 'IT' => 'Italy',
+        'ES' => 'Spain', 'NL' => 'Netherlands', 'SE' => 'Sweden', 'NO' => 'Norway',
+        'DK' => 'Denmark', 'CH' => 'Switzerland', 'NZ' => 'New Zealand', 'SG' => 'Singapore',
+        'JP' => 'Japan', 'KR' => 'South Korea', 'BR' => 'Brazil', 'MX' => 'Mexico',
+        'ZA' => 'South Africa', 'IN' => 'India', 'IE' => 'Ireland', 'BE' => 'Belgium',
+    ];
+    $upper = strtoupper(trim((string)$code));
+    return $map[$upper] ?? ($upper ?: 'United States');
+}
+
+// Helper: Persist CJ Error status and message onto an order
+function markOrderCjError($orderId, $errorMessage) {
+    $state = loadStoreState();
+    $orders = $state['orders'] ?? [];
+    foreach ($orders as &$o) {
+        if (($o['id'] ?? '') === $orderId) {
+            $o['status'] = 'CJ Error';
+            $o['cjError'] = $errorMessage;
+            $o['cjErrorAt'] = gmdate('c');
+            break;
+        }
+    }
+    unset($o);
+    saveStoreState(['orders' => $orders]);
+}
+
+// Helper: Fetch products from CJ listV2 (with list fallback) and update DB cjProductMappings
+function syncCjProductMappings($cjApiKey, $manualMappings = []) {
+    $state = loadStoreState();
+    $mappings = is_array($state['cjProductMappings'] ?? null) ? $state['cjProductMappings'] : [];
+    $storeProducts = is_array($state['products'] ?? null) ? $state['products'] : [];
+
+    // Apply any explicit manual mappings sent by admin first
+    foreach ($manualMappings as $mm) {
+        if (empty($mm['vid']) && empty($mm['sku'])) continue;
+        $key = (string)($mm['whopProductId'] ?? $mm['sku'] ?? $mm['cjPid'] ?? $mm['vid']);
+        $mappings[$key] = [
+            'whopProductId' => (string)($mm['whopProductId'] ?? ''),
+            'cjPid'         => (string)($mm['cjPid'] ?? ''),
+            'vid'           => (string)($mm['vid'] ?? ''),
+            'sku'           => (string)($mm['sku'] ?? ''),
+            'name'          => (string)($mm['name'] ?? ''),
+            'updatedAt'     => gmdate('c'),
+        ];
+    }
+
+    $token = getAccessToken($cjApiKey);
+    $syncedFromCj = 0;
+
+    if ($token) {
+        // Call CJ GET /api2.0/v1/product/listV2
+        $listRes = sendGet('https://developers.cjdropshipping.com/api2.0/v1/product/listV2?page=1&size=50', [
+            'CJ-Access-Token: ' . $token
+        ]);
+        logCjFulfillment('CJ product/listV2 sync response', $listRes);
+
+        $cjList = [];
+        if (!empty($listRes['result'])) {
+            $cjList = $listRes['data']['content'][0]['productList'] ?? ($listRes['data']['list'] ?? ($listRes['data'] ?? []));
+        }
+        // Fallback to v1 product/list if listV2 returned empty
+        if (!is_array($cjList) || count($cjList) === 0) {
+            $listV1 = sendGet('https://developers.cjdropshipping.com/api2.0/v1/product/list?pageNum=1&pageSize=50', [
+                'CJ-Access-Token: ' . $token
+            ]);
+            $cjList = $listV1['data']['list'] ?? [];
+        }
+
+        if (is_array($cjList)) {
+            foreach ($cjList as $item) {
+                $pid  = (string)($item['id'] ?? $item['pid'] ?? '');
+                $sku  = (string)($item['sku'] ?? $item['productSku'] ?? '');
+                $name = (string)($item['nameEn'] ?? $item['productNameEn'] ?? $item['productName'] ?? '');
+                $vid  = (string)($item['vid'] ?? ($item['variants'][0]['vid'] ?? ''));
+
+                // If listV2 didn't include variant vid, fetch product details once for listed store products
+                if ($vid === '' && $pid !== '') {
+                    foreach ($storeProducts as $sp) {
+                        if ((string)($sp['id'] ?? '') === $pid || ($sku !== '' && (string)($sp['sku'] ?? '') === $sku)) {
+                            $detailRes = sendGet('https://developers.cjdropshipping.com/api2.0/v1/product/query?pid=' . urlencode($pid), [
+                                'CJ-Access-Token: ' . $token
+                            ]);
+                            $vid = (string)($detailRes['data']['variants'][0]['vid'] ?? '');
+                            break;
+                        }
+                    }
+                }
+
+                if ($vid === '' && $sku === '') continue;
+
+                // Match against our local store products (which carry Whop/store IDs or SKUs)
+                $matchedWhopId = '';
+                foreach ($storeProducts as &$sp) {
+                    $spName = strtolower(trim((string)($sp['name'] ?? '')));
+                    $spPid  = (string)($sp['id'] ?? '');
+                    $spSku  = (string)($sp['sku'] ?? '');
+                    if (($pid !== '' && $spPid === $pid) || ($sku !== '' && $spSku === $sku) || ($name !== '' && $spName === strtolower(trim($name)))) {
+                        $matchedWhopId = (string)($sp['whopProductId'] ?? 'prod_8lUVRU6hM1Bdo');
+                        if ($vid !== '' && empty($sp['variants'][0]['vid'])) {
+                            $sp['variants'] = [['vid' => $vid, 'sku' => $sku, 'name' => $name, 'price' => $sp['price'] ?? 0, 'stock' => 100]];
+                        }
+                        break;
+                    }
+                }
+                unset($sp);
+
+                $mapKey = $matchedWhopId ?: ($pid ?: $sku);
+                $mappings[$mapKey] = [
+                    'whopProductId' => $matchedWhopId,
+                    'cjPid'         => $pid,
+                    'vid'           => $vid,
+                    'sku'           => $sku,
+                    'name'          => $name,
+                    'updatedAt'     => gmdate('c'),
+                ];
+                $syncedFromCj++;
+            }
+        }
+    }
+
+    // Ensure every local store product (which already has CJ variants) is indexed in cjProductMappings too
+    foreach ($storeProducts as $sp) {
+        $spVid = (string)($sp['variants'][0]['vid'] ?? '');
+        $spSku = (string)($sp['variants'][0]['sku'] ?? ($sp['sku'] ?? ''));
+        $spPid = (string)($sp['id'] ?? '');
+        $whopId = (string)($sp['whopProductId'] ?? '');
+        if ($spVid === '' && $spSku === '') continue;
+        $mapKey = $whopId ?: ($spPid ?: $spSku);
+        if (!isset($mappings[$mapKey])) {
+            $mappings[$mapKey] = [
+                'whopProductId' => $whopId,
+                'cjPid'         => $spPid,
+                'vid'           => $spVid,
+                'sku'           => $spSku,
+                'name'          => (string)($sp['name'] ?? ''),
+                'updatedAt'     => gmdate('c'),
+            ];
+        }
+    }
+
+    saveStoreState(['cjProductMappings' => $mappings, 'products' => $storeProducts]);
+    return [
+        'success'      => true,
+        'syncedFromCj' => $syncedFromCj,
+        'totalMappings'=> count($mappings),
+        'mappings'     => $mappings,
+    ];
+}
+
+// Helper: Resolve CJ Variant ID (vid) or SKU from item, cjProductMappings DB table, or store products
+function resolveCjVidForItem($item, $state) {
+    if (!empty($item['vid'])) {
+        return ['vid' => (string)$item['vid'], 'sku' => (string)($item['sku'] ?? '')];
+    }
+    $itemId        = (string)($item['id'] ?? '');
+    $itemSku       = (string)($item['sku'] ?? '');
+    $itemName      = strtolower(trim((string)($item['name'] ?? '')));
+    $whopProductId = (string)($item['whopProductId'] ?? $item['product_id'] ?? '');
+
+    $mappings = is_array($state['cjProductMappings'] ?? null) ? $state['cjProductMappings'] : [];
+    $storeProducts = is_array($state['products'] ?? null) ? $state['products'] : [];
+
+    // 1. Check dedicated cjProductMappings dictionary first
+    foreach ($mappings as $m) {
+        $mVid = (string)($m['vid'] ?? '');
+        $mSku = (string)($m['sku'] ?? '');
+        if ($mVid === '' && $mSku === '') continue;
+
+        if ($whopProductId !== '' && (string)($m['whopProductId'] ?? '') === $whopProductId) return ['vid' => $mVid, 'sku' => $mSku];
+        if ($itemId !== '' && (string)($m['cjPid'] ?? '') === $itemId) return ['vid' => $mVid, 'sku' => $mSku];
+        if ($itemSku !== '' && $mSku === $itemSku) return ['vid' => $mVid, 'sku' => $mSku];
+        if ($itemName !== '' && strtolower(trim((string)($m['name'] ?? ''))) === $itemName) return ['vid' => $mVid, 'sku' => $mSku];
+    }
+
+    // 2. Check store catalog products ($state['products'])
+    foreach ($storeProducts as $prod) {
+        $variants = $prod['variants'] ?? [];
+        $firstVid = '';
+        $firstSku = (string)($prod['sku'] ?? '');
+        foreach ($variants as $v) {
+            if (!empty($v['vid'])) { $firstVid = (string)$v['vid']; $firstSku = (string)($v['sku'] ?? $firstSku); break; }
+        }
+        if ($firstVid === '' && $firstSku === '') continue;
+
+        if ($whopProductId !== '' && (string)($prod['whopProductId'] ?? '') === $whopProductId) return ['vid' => $firstVid, 'sku' => $firstSku];
+        if ($itemId !== '' && (string)($prod['id'] ?? '') === $itemId) return ['vid' => $firstVid, 'sku' => $firstSku];
+        if ($itemSku !== '' && (string)($prod['sku'] ?? '') === $itemSku) return ['vid' => $firstVid, 'sku' => $firstSku];
+        foreach ($variants as $v) {
+            if ($itemSku !== '' && (string)($v['sku'] ?? '') === $itemSku && (!empty($v['vid']) || !empty($v['sku']))) {
+                return ['vid' => (string)($v['vid'] ?? ''), 'sku' => (string)$v['sku']];
+            }
+        }
+        if ($itemName !== '' && strtolower(trim((string)($prod['name'] ?? ''))) === $itemName) return ['vid' => $firstVid, 'sku' => $firstSku];
+    }
+
+    // 3. Generic Whop checkout fallback (price match or single-product store)
+    $isGenericWhopItem = ($itemName === '' || $itemName === 'order payment' || $itemName === 'whop product' || $itemName === 'aura luxury hair collection');
+    if ($isGenericWhopItem) {
+        $itemPrice = (float)($item['price'] ?? 0);
+        $shipFee = (float)($state['shippingCost'] ?? 0);
+        if ($itemPrice > 0) {
+            foreach ($storeProducts as $prod) {
+                $pPrice = (float)($prod['price'] ?? 0);
+                if (abs($pPrice - $itemPrice) < 0.05 || ($shipFee > 0 && abs(($pPrice + $shipFee) - $itemPrice) < 0.05)) {
+                    $v = $prod['variants'][0] ?? [];
+                    if (!empty($v['vid']) || !empty($v['sku']) || !empty($prod['sku'])) {
+                        return ['vid' => (string)($v['vid'] ?? ''), 'sku' => (string)($v['sku'] ?? ($prod['sku'] ?? ''))];
+                    }
+                }
+            }
+        }
+        if (count($storeProducts) === 1 && !empty($storeProducts[0]['variants'][0]['vid'])) {
+            return [
+                'vid' => (string)$storeProducts[0]['variants'][0]['vid'],
+                'sku' => (string)($storeProducts[0]['variants'][0]['sku'] ?? ($storeProducts[0]['sku'] ?? '')),
+            ];
+        }
+        if (count($mappings) === 1) {
+            $only = reset($mappings);
+            if (!empty($only['vid']) || !empty($only['sku'])) {
+                return ['vid' => (string)($only['vid'] ?? ''), 'sku' => (string)($only['sku'] ?? '')];
+            }
+        }
+    }
+
+    $refId = $whopProductId ?: ($itemId ?: ($itemSku ?: ($item['name'] ?? 'UNKNOWN')));
+    throw new RuntimeException("Missing CJ VID mapping for Whop Product ID: {$refId}");
+}
+
+// Helper: Build strict CJ createOrderV2 payload, dispatch to CJ, log payload & response, and update order status
+function fulfillOrderOnCJ($orderId, $cjApiKey, $appConfig, $overridePayload = null) {
+    $state = loadStoreState();
+    $orders = $state['orders'] ?? [];
+    $orderIndex = null;
+    $storedOrder = null;
+
+    foreach ($orders as $idx => $savedOrder) {
+        if (($savedOrder['id'] ?? '') === $orderId) {
+            $orderIndex = $idx;
+            $storedOrder = $savedOrder;
+            break;
+        }
+    }
+
+    if (!$storedOrder) {
+        return ['success' => false, 'httpCode' => 404, 'error' => "Order {$orderId} not found in database."];
+    }
+    if (in_array($storedOrder['status'] ?? '', ['CJ ORDER CREATED', 'PLACED_ON_CJ', 'DISPATCHED'], true)) {
+        return [
+            'success' => true,
+            'alreadyPlaced' => true,
+            'cjOrderId' => $storedOrder['cjOrderId'] ?? ('CJ-' . $orderId),
+            'status' => $storedOrder['status'],
+        ];
+    }
+    if (!in_array($storedOrder['status'] ?? '', ['PAID', 'CJ Error'], true)) {
+        return ['success' => false, 'httpCode' => 409, 'error' => 'Order must be saved and payment verified (PAID) before dispatch.'];
+    }
+
+    $token = getAccessToken($cjApiKey);
+    if (!$token) {
+        $err = 'CJ authentication failed. Check server credentials.';
+        markOrderCjError($orderId, $err);
+        return ['success' => false, 'httpCode' => 503, 'error' => $err];
+    }
+
+    // Merge stored Whop/checkout data with any incoming payload without wiping existing saved fields
+    $inCustomer = is_array($overridePayload['customer'] ?? null) ? $overridePayload['customer'] : [];
+    $inAddress  = is_array($overridePayload['shippingAddress'] ?? null) ? $overridePayload['shippingAddress'] : [];
+    $customer   = array_merge($inCustomer, array_filter($storedOrder['customer'] ?? [], fn($v) => $v !== null && $v !== ''));
+    $address    = array_merge($inAddress, array_filter($storedOrder['shippingAddress'] ?? [], fn($v) => $v !== null && $v !== ''));
+
+    $recipientName = trim((string)($address['name'] ?? $customer['name'] ?? ''));
+    $rawPhone      = trim((string)($customer['phone'] ?? $address['phone'] ?? ''));
+    $phoneDigits   = preg_replace('/[^0-9+]/', '', $rawPhone);
+    if ($phoneDigits === '') {
+        $fallbackDigits = preg_replace('/[^0-9]/', '', (string)($state['contactPhone'] ?? ''));
+        $phoneDigits = strlen($fallbackDigits) >= 7 ? $fallbackDigits : '18000000000';
+        logCjFulfillment("Order {$orderId} missing customer phone; using fallback", $phoneDigits);
+    }
+
+    $street      = trim((string)($address['street'] ?? $address['address'] ?? $address['line1'] ?? ''));
+    $city        = trim((string)($address['city'] ?? ''));
+    $province    = trim((string)($address['state'] ?? $address['province'] ?? ''));
+    $zip         = trim((string)($address['zip'] ?? $address['postalCode'] ?? $address['postal_code'] ?? ''));
+    $country     = trim((string)($address['country'] ?? ''));
+    $countryCode = strtoupper(trim((string)($address['countryCode'] ?? '')));
+    if ($countryCode === '' && strlen($country) === 2) $countryCode = strtoupper($country);
+    if ($countryCode === '') $countryCode = 'US';
+    if ($country === '' || strlen($country) === 2) {
+        $country = countryCodeToName($countryCode);
+    }
+
+    $missingFields = [];
+    if ($recipientName === '') $missingFields[] = 'shippingCustomerName';
+    if ($street === '')        $missingFields[] = 'shippingAddress';
+    if ($city === '')          $missingFields[] = 'shippingCity';
+    if ($countryCode === '')   $missingFields[] = 'shippingCountryCode';
+    if ($zip === '')           $missingFields[] = 'shippingZip';
+
+    $overrideItems = is_array($overridePayload['items'] ?? null) ? $overridePayload['items'] : [];
+    $hasOverrideVid = !empty($overrideItems[0]['vid']);
+    $items = $hasOverrideVid ? $overrideItems : (!empty($storedOrder['items']) ? $storedOrder['items'] : $overrideItems);
+    if (!is_array($items) || count($items) === 0) {
+        $missingFields[] = 'products';
+    }
+    if (count($missingFields) > 0) {
+        $err = 'Complete shipping details and at least one product are required. Missing: ' . implode(', ', $missingFields);
+        logCjFulfillment("Order {$orderId} validation failed", $err);
+        markOrderCjError($orderId, $err);
+        return ['success' => false, 'httpCode' => 400, 'error' => $err];
+    }
+
+    // Resolve CJ VIDs (with SKU fallback) from cjProductMappings / products table
+    $cjProducts = [];
+    try {
+        foreach ($items as $item) {
+            $qty = max(1, (int)($item['quantity'] ?? 1));
+            $resolved = resolveCjVidForItem($item, $state);
+            if (!empty($resolved['vid'])) {
+                $cjProducts[] = ['vid' => $resolved['vid'], 'quantity' => $qty];
+            } elseif (!empty($resolved['sku'])) {
+                $cjProducts[] = ['sku' => $resolved['sku'], 'quantity' => $qty];
+            }
+        }
+    } catch (RuntimeException $e) {
+        logCjFulfillment("Order {$orderId} VID mapping error", $e->getMessage());
+        markOrderCjError($orderId, $e->getMessage());
+        return ['success' => false, 'httpCode' => 400, 'error' => $e->getMessage()];
+    }
+
+    // Quote cheapest available CJ logistics method
+    $freightPayload = [
+        'startCountryCode' => strtoupper($appConfig['cj_start_country_code'] ?? 'CN'),
+        'endCountryCode'   => $countryCode,
+        'zip'              => $zip,
+        'products'         => $cjProducts,
+    ];
+    $freightRes = sendJsonPost('https://developers.cjdropshipping.com/api2.0/v1/logistic/freightCalculate', $freightPayload, [
+        'CJ-Access-Token: ' . $token
+    ]);
+    logCjFulfillment("Order {$orderId} freightCalculate response", $freightRes);
+
+    $freightOptions = $freightRes['data'] ?? [];
+    if (empty($freightRes['result']) || !is_array($freightOptions) || count($freightOptions) === 0) {
+        $err = $freightRes['message'] ?? 'CJ has no shipping method for this destination.';
+        markOrderCjError($orderId, $err);
+        return ['success' => false, 'httpCode' => 502, 'error' => $err, 'cjResponse' => $freightRes];
+    }
+    usort($freightOptions, function($a, $b) { return (float)($a['logisticPrice'] ?? INF) <=> (float)($b['logisticPrice'] ?? INF); });
+    $logisticName = $freightOptions[0]['logisticName'] ?? '';
+    if ($logisticName === '') {
+        $err = 'CJ freight quote did not include a shipping method.';
+        markOrderCjError($orderId, $err);
+        return ['success' => false, 'httpCode' => 502, 'error' => $err, 'cjResponse' => $freightRes];
+    }
+
+    // Strict CJ createOrderV2 payload
+    $orderPayload = [
+        'orderNumber'          => $orderId,
+        'fromCountryCode'      => strtoupper($appConfig['cj_start_country_code'] ?? 'CN'),
+        'shippingCustomerName' => $recipientName,
+        'shippingCountryCode'  => $countryCode,
+        'shippingCountry'      => $country,
+        'shippingProvince'     => $province !== '' ? $province : $city,
+        'shippingCity'         => $city,
+        'shippingAddress'      => $street,
+        'shippingZip'          => $zip,
+        'shippingPhone'        => $phoneDigits,
+        'logisticName'         => $logisticName,
+        'payType'              => 3,
+        'products'             => $cjProducts,
+    ];
+
+    // Log exact JSON payload right before sending to CJ API
+    logCjFulfillment("Order {$orderId} exact createOrderV2 JSON payload", $orderPayload);
+
+    $cjOrderRes = sendJsonPost('https://developers.cjdropshipping.com/api2.0/v1/shopping/order/createOrderV2', $orderPayload, [
+        'CJ-Access-Token: ' . $token
+    ]);
+    logCjFulfillment("Order {$orderId} full createOrderV2 API response", $cjOrderRes);
+
+    if ($cjOrderRes && !empty($cjOrderRes['result'])) {
+        $cjOrderId = $cjOrderRes['data']['orderId'] ?? ('CJ-' . time());
+        $freshState = loadStoreState();
+        foreach ($freshState['orders'] as &$ord) {
+            if (($ord['id'] ?? '') === $orderId) {
+                $ord['status'] = 'CJ ORDER CREATED';
+                $ord['cjOrderId'] = $cjOrderId;
+                unset($ord['cjError'], $ord['cjErrorAt']);
+                break;
+            }
+        }
+        unset($ord);
+        saveStoreState(['orders' => $freshState['orders']]);
+
+        return [
+            'success'      => true,
+            'cjOrderId'    => $cjOrderId,
+            'status'       => 'CJ ORDER CREATED',
+            'source'       => 'cj_live_order',
+            'debugPayload' => $orderPayload,
+            'cjResponse'   => $cjOrderRes,
+        ];
+    }
+
+    $errMsg = $cjOrderRes['message'] ?? 'CJ order was not created. Verify CJ_API_KEY and CJ response.';
+    markOrderCjError($orderId, $errMsg);
+
+    return [
+        'success'      => false,
+        'httpCode'     => 502,
+        'error'        => $errMsg,
+        'debugPayload' => $orderPayload,
+        'cjResponse'   => $cjOrderRes,
+    ];
+}
+
 // Route: /api/whop-webhook  (Whop calls this when payment is confirmed)
 if (strpos($uri, 'whop-webhook') !== false || $endpoint === 'whop-webhook') {
     if ($_SERVER['REQUEST_METHOD'] !== 'POST') sendJson(405, ['success' => false, 'error' => 'POST required.']);
     $raw  = file_get_contents('php://input');
     $event = json_decode($raw, true) ?: [];
 
-    // Whop sends: {"action":"payment.completed","data":{"membership":{"plan_id":"...","checkout_id":"...","user":{"email":"...","name":"..."}},...}}
     $action   = $event['action'] ?? $event['type'] ?? '';
-    $planId   = $event['data']['membership']['plan_id'] ?? $event['data']['plan_id'] ?? $event['data']['object']['plan_id'] ?? null;
-    $buyerEmail = $event['data']['membership']['user']['email'] ?? $event['data']['customer']['email'] ?? '';
-    $buyerName  = $event['data']['membership']['user']['username'] ?? $event['data']['customer']['name'] ?? '';
-    $paidAmount = (float)($event['data']['payment']['subtotal'] ?? $event['data']['amount'] ?? 0);
+    $data     = $event['data'] ?? $event;
+    $planId   = $data['membership']['plan_id'] ?? $data['variant_id'] ?? $data['plan_id'] ?? $data['object']['plan_id'] ?? null;
+    $payId    = $data['id'] ?? $data['payment']['id'] ?? null;
+    $whopProdId = $data['product_id'] ?? ($data['line_items'][0]['product_id'] ?? '');
+    $buyerEmail = $data['customer_email'] ?? $data['membership']['user']['email'] ?? $data['user']['email'] ?? $data['customer']['email'] ?? '';
+    $buyerPhone = $data['customer_phone'] ?? $data['customer']['phone'] ?? '';
+    $whopShipping = $data['shipping_address'] ?? $data['billing_address'] ?? [];
+    $buyerName  = $whopShipping['name'] ?? $data['user']['name'] ?? $data['membership']['user']['username'] ?? $data['user']['username'] ?? $data['customer']['name'] ?? '';
+    $paidAmount = (float)($data['total']['amount'] ?? $data['amount_charged']['amount'] ?? $data['payment']['subtotal'] ?? $data['amount'] ?? 0);
 
     // Log webhook for debugging
     @file_put_contents(dirname(__DIR__) . '/whop-webhook.log',
-        date('Y-m-d H:i:s') . " action={$action} planId={$planId} email={$buyerEmail}\n" . substr($raw, 0, 500) . "\n---\n",
+        date('Y-m-d H:i:s') . " action={$action} planId={$planId} payId={$payId} email={$buyerEmail}\n" . substr($raw, 0, 800) . "\n---\n",
         FILE_APPEND
     );
 
-    $isPayment = (strpos($action, 'payment') !== false || strpos($action, 'membership.went_valid') !== false || strpos($action, 'sale') !== false);
-    if (!$isPayment || !$planId) {
-        sendJson(200, ['received' => true, 'note' => 'not a payment event']);
+    $isPayment = (
+        strpos($action, 'payment') !== false ||
+        strpos($action, 'order.created') !== false ||
+        strpos($action, 'membership.went_valid') !== false ||
+        strpos($action, 'sale') !== false
+    );
+    if (!$isPayment || (!$planId && !$payId && !$buyerEmail)) {
+        sendJson(200, ['received' => true, 'note' => 'not a payment/order event']);
     }
 
     $state = loadStoreState();
 
     // Find pending order by whopPlanId
     $matched = null;
-    foreach ($state['pendingWhopOrders'] as $po) {
-        if (($po['whopPlanId'] ?? '') === $planId) { $matched = $po; break; }
+    if ($planId) {
+        foreach (($state['pendingWhopOrders'] ?? []) as $po) {
+            if (($po['whopPlanId'] ?? '') === $planId) { $matched = $po; break; }
+        }
     }
+
+    $mappedShipping = [
+        'name'        => $whopShipping['name'] ?? $buyerName,
+        'street'      => trim(($whopShipping['line1'] ?? '') . ' ' . ($whopShipping['line2'] ?? '')),
+        'city'        => $whopShipping['city'] ?? '',
+        'state'       => $whopShipping['state'] ?? '',
+        'zip'         => $whopShipping['postal_code'] ?? '',
+        'country'     => $whopShipping['country'] ?? '',
+        'countryCode' => $whopShipping['country'] ?? '',
+    ];
 
     if ($matched) {
         // Move from pendingWhopOrders → orders with PAID status
@@ -982,10 +1497,14 @@ if (strpos($uri, 'whop-webhook') !== false || $endpoint === 'whop-webhook') {
             'paymentMethod' => 'Whop (Webhook Confirmed)',
             'paidAt'        => gmdate('c'),
             'whopBuyer'     => $buyerEmail,
+            'whopPaymentId' => $payId,
         ]);
-        // If customer info missing from pending order, fill from Whop data
         if (empty($order['customer']['name']) && $buyerName)  $order['customer']['name']  = $buyerName;
         if (empty($order['customer']['email']) && $buyerEmail) $order['customer']['email'] = $buyerEmail;
+        if (empty($order['customer']['phone']) && $buyerPhone) $order['customer']['phone'] = $buyerPhone;
+        if (empty($order['shippingAddress']['street']) && !empty($mappedShipping['street'])) {
+            $order['shippingAddress'] = $mappedShipping;
+        }
 
         // Add to real orders
         $alreadySaved = false;
@@ -993,9 +1512,12 @@ if (strpos($uri, 'whop-webhook') !== false || $endpoint === 'whop-webhook') {
         if (!$alreadySaved) {
             $state['orders'] = array_merge([$order], $state['orders']);
         }
-        // Remove from pending
         $state['pendingWhopOrders'] = array_values(array_filter($state['pendingWhopOrders'], fn($p) => $p['id'] !== $order['id']));
         saveStoreState(['orders' => $state['orders'], 'pendingWhopOrders' => $state['pendingWhopOrders']]);
+
+        // Immediately trigger automated CJ fulfillment
+        $cjResult = fulfillOrderOnCJ($order['id'], $CJ_API_KEY, $appConfig);
+        logCjFulfillment("Webhook auto-fulfillment for {$order['id']}", $cjResult);
 
         // ── Send admin email ──────────────────────────────────────────────────
         $adminEmail = $state['contactEmail'] ?? 'muhammadhammadali958@gmail.com';
@@ -1004,12 +1526,16 @@ if (strpos($uri, 'whop-webhook') !== false || $endpoint === 'whop-webhook') {
         foreach ($order['items'] as $it) {
             $itemLines .= "  - {$it['name']} x{$it['quantity']}  \$" . number_format((float)$it['price'] * (int)$it['quantity'], 2) . "\n";
         }
+        $cjStatusNote = !empty($cjResult['success'])
+            ? "CJ Auto-Fulfillment: CREATED ({$cjResult['cjOrderId']})"
+            : "CJ Auto-Fulfillment: PENDING MANUAL CHECK (" . ($cjResult['error'] ?? 'unknown error') . ")";
         $mailSubject = "✅ PAID Order {$order['id']} — \$" . number_format($order['total'], 2) . " USD";
         $mailBody = "NEW PAID ORDER — AURA LUXURY\n"
             . str_repeat('=', 50) . "\n\n"
             . "Order ID : {$order['id']}\n"
             . "Date     : " . date('Y-m-d H:i:s') . " UTC\n"
-            . "Status   : PAID ✓ (Whop Webhook Confirmed)\n\n"
+            . "Status   : PAID ✓ (Whop Webhook Confirmed)\n"
+            . "{$cjStatusNote}\n\n"
             . "CUSTOMER\n" . str_repeat('-', 30) . "\n"
             . "Name     : " . ($order['customer']['name'] ?? '') . "\n"
             . "Email    : " . ($order['customer']['email'] ?? '') . "\n"
@@ -1020,47 +1546,68 @@ if (strpos($uri, 'whop-webhook') !== false || $endpoint === 'whop-webhook') {
             . ($order['shippingAddress']['country'] ?? '') . "\n\n"
             . "ITEMS\n" . str_repeat('-', 30) . "\n"
             . $itemLines . "\n"
-            . "Total : \$" . number_format($order['total'], 2) . " USD\n\n"
-            . str_repeat('=', 50) . "\n"
-            . "Login to admin panel to dispatch.\n";
+            . "Total : \$" . number_format($order['total'], 2) . " USD\n";
         $mailHeaders = "From: orders@{$host}\r\nContent-Type: text/plain; charset=UTF-8\r\n";
         @mail($adminEmail, $mailSubject, $mailBody, $mailHeaders);
-        // Also notify with hardcoded gmail as backup
         @mail('muhammadhammadali958@gmail.com', $mailSubject, $mailBody, $mailHeaders);
 
-        sendJson(200, ['success' => true, 'orderId' => $order['id']]);
+        sendJson(200, ['success' => true, 'orderId' => $order['id'], 'cjFulfillment' => $cjResult]);
     }
 
-    // No matching pending order — still save a basic record from Whop data
-    if ($buyerEmail) {
-        $fallbackOrder = [
-            'id'          => 'WH-' . strtoupper(substr(md5($planId . time()), 0, 8)),
-            'createdAt'   => gmdate('c'),
-            'status'      => 'PAID',
-            'customer'    => ['name' => $buyerName ?: 'Whop Customer', 'email' => $buyerEmail, 'phone' => ''],
-            'shippingAddress' => [],
-            'items'       => [],
-            'subtotal'    => $paidAmount,
-            'shipping'    => 0,
-            'discountAmount' => 0,
-            'total'       => $paidAmount,
-            'couponCode'  => null,
-            'paymentMethod'=> 'Whop (Webhook — partial data)',
-            'whopPlanId'  => $planId,
-            'whopBuyer'   => $buyerEmail,
-            'note'        => 'Full order details not captured — customer did not return to site.',
+    // No matching pending order — build order from Whop webhook payload and auto-fulfill
+    $newOrderId = 'WH-' . strtoupper(substr(md5(($payId ?: $planId) . time()), 0, 8));
+    $whopItems = [];
+    if (!empty($data['line_items']) && is_array($data['line_items'])) {
+        foreach ($data['line_items'] as $li) {
+            $whopItems[] = [
+                'name'          => $li['product_title'] ?? $li['label'] ?? 'Order Item',
+                'whopProductId' => $li['product_id'] ?? $whopProdId,
+                'sku'           => $li['sku'] ?? '',
+                'quantity'      => max(1, (int)($li['quantity'] ?? 1)),
+                'price'         => (float)($li['subtotal']['amount'] ?? $paidAmount),
+            ];
+        }
+    } elseif ($whopProdId !== '') {
+        $whopItems[] = [
+            'name'          => 'Whop Product',
+            'whopProductId' => $whopProdId,
+            'quantity'      => 1,
+            'price'         => $paidAmount,
         ];
-        $state['orders'] = array_merge([$fallbackOrder], $state['orders']);
-        saveStoreState(['orders' => $state['orders']]);
-        // Email admin
-        $adminEmail2 = $state['contactEmail'] ?? 'muhammadhammadali958@gmail.com';
-        $host2 = $_SERVER['HTTP_HOST'] ?? 'store';
-        $sub2 = "✅ Whop Payment Received — \$" . number_format($paidAmount, 2) . " from {$buyerEmail}";
-        $body2 = "WHOP PAYMENT RECEIVED\n\nBuyer: {$buyerEmail}\nAmount: \${$paidAmount}\nPlan: {$planId}\n\nFull order details not captured (customer did not return to site). Check Whop dashboard for order details.\n";
-        @mail($adminEmail2, $sub2, $body2, "From: orders@{$host2}\r\nContent-Type: text/plain; charset=UTF-8\r\n");
-        @mail('muhammadhammadali958@gmail.com', $sub2, $body2, "From: orders@{$host2}\r\nContent-Type: text/plain; charset=UTF-8\r\n");
     }
-    sendJson(200, ['received' => true]);
+
+    $fallbackOrder = [
+        'id'              => $newOrderId,
+        'createdAt'       => gmdate('c'),
+        'status'          => 'PAID',
+        'customer'        => ['name' => $buyerName ?: 'Whop Customer', 'email' => $buyerEmail, 'phone' => $buyerPhone],
+        'shippingAddress' => $mappedShipping,
+        'items'           => $whopItems,
+        'subtotal'        => $paidAmount,
+        'shipping'        => 0,
+        'discountAmount'  => 0,
+        'total'           => $paidAmount,
+        'couponCode'      => null,
+        'paymentMethod'   => 'Whop (Webhook Confirmed)',
+        'whopPlanId'      => $planId,
+        'whopPaymentId'   => $payId,
+        'whopBuyer'       => $buyerEmail,
+    ];
+    $state['orders'] = array_merge([$fallbackOrder], $state['orders']);
+    saveStoreState(['orders' => $state['orders']]);
+
+    // Immediately trigger automated CJ fulfillment
+    $cjResult = fulfillOrderOnCJ($newOrderId, $CJ_API_KEY, $appConfig);
+    logCjFulfillment("Webhook auto-fulfillment (direct) for {$newOrderId}", $cjResult);
+
+    $adminEmail2 = $state['contactEmail'] ?? 'muhammadhammadali958@gmail.com';
+    $host2 = $_SERVER['HTTP_HOST'] ?? 'store';
+    $sub2 = "✅ Whop Payment Received — \$" . number_format($paidAmount, 2) . " from {$buyerEmail}";
+    $body2 = "WHOP PAYMENT RECEIVED\n\nOrder ID: {$newOrderId}\nBuyer: {$buyerEmail}\nAmount: \${$paidAmount}\nPlan: {$planId}\nCJ Auto-Fulfillment: " . (!empty($cjResult['success']) ? "CREATED ({$cjResult['cjOrderId']})" : ($cjResult['error'] ?? 'Failed')) . "\n";
+    @mail($adminEmail2, $sub2, $body2, "From: orders@{$host2}\r\nContent-Type: text/plain; charset=UTF-8\r\n");
+    @mail('muhammadhammadali958@gmail.com', $sub2, $body2, "From: orders@{$host2}\r\nContent-Type: text/plain; charset=UTF-8\r\n");
+
+    sendJson(200, ['received' => true, 'orderId' => $newOrderId, 'cjFulfillment' => $cjResult]);
 }
 
 // Route: /api/abandoned-checkouts (save + get abandoned checkout data)
@@ -1213,9 +1760,11 @@ if (strpos($uri, 'sync-whop-orders') !== false || $endpoint === 'sync-whop-order
                 'shippingAddress' => $shippingAddr,
                 'items'           => [
                     [
-                        'name'     => $pay['line_items'][0]['product_title'] ?? 'AURA Luxury Hair Collection',
-                        'price'    => $amount,
-                        'quantity' => 1,
+                        'name'          => $pay['line_items'][0]['product_title'] ?? 'AURA Luxury Hair Collection',
+                        'whopProductId' => $pay['product_id'] ?? ($pay['line_items'][0]['product_id'] ?? ''),
+                        'sku'           => $pay['line_items'][0]['sku'] ?? '',
+                        'price'         => $amount,
+                        'quantity'      => max(1, (int)($pay['line_items'][0]['quantity'] ?? 1)),
                     ]
                 ],
                 'subtotal'        => $amount,
@@ -1230,12 +1779,17 @@ if (strpos($uri, 'sync-whop-orders') !== false || $endpoint === 'sync-whop-order
             ];
             $existingOrders = array_merge([$order], $existingOrders);
         }
+        $importedOrderIds[] = $order['id'];
         $newOrdersCount++;
     }
 
     if ($newOrdersCount > 0) {
         $state['orders'] = $existingOrders;
         saveStoreState(['orders' => $state['orders'], 'pendingWhopOrders' => $state['pendingWhopOrders'] ?? []]);
+        foreach (($importedOrderIds ?? []) as $impId) {
+            fulfillOrderOnCJ($impId, $CJ_API_KEY, $appConfig);
+        }
+        $existingOrders = loadStoreState()['orders'] ?? $existingOrders;
     }
 
     sendJson(200, [
@@ -1346,87 +1900,213 @@ if (strpos($uri, 'cj-products') !== false || $endpoint === 'cj-products') {
     exit();
 }
 
-// Route: /api/cj-order
+// Route: /api/cj-order (Manual "CREATE CJ ORDER" button for existing orders)
 if ((strpos($uri, 'cj-order') !== false || $endpoint === 'cj-order') && $_SERVER['REQUEST_METHOD'] === 'POST') {
     if (!adminPasswordIsValid($ADMIN_PASSWORD)) sendJson(401, ['success' => false, 'error' => 'Administrator authentication required.']);
-    $token = getAccessToken($CJ_API_KEY);
     $payload = json_decode(file_get_contents('php://input'), true) ?: [];
+    $orderId = trim((string)($payload['orderId'] ?? ''));
+    if ($orderId === '') {
+        sendJson(400, ['success' => false, 'error' => 'orderId is required.']);
+    }
 
-    $customer = $payload['customer'] ?? [];
-    $address = $payload['shippingAddress'] ?? [];
-    $items = $payload['items'] ?? [];
-    if (!$token) sendJson(503, ['success' => false, 'error' => 'CJ authentication failed. Check server credentials.']);
+    $result = fulfillOrderOnCJ($orderId, $CJ_API_KEY, $appConfig, $payload);
+    $httpStatus = !empty($result['success']) ? 200 : ($result['httpCode'] ?? 400);
+    sendJson($httpStatus, $result);
+}
+
+// Route: /api/sync-cj-mappings (Sync product list & VIDs from CJ product/listV2 into DB)
+if (strpos($uri, 'sync-cj-mappings') !== false || $endpoint === 'sync-cj-mappings') {
+    if (!adminPasswordIsValid($ADMIN_PASSWORD)) sendJson(401, ['success' => false, 'error' => 'Administrator authentication required.']);
+    $body = json_decode(file_get_contents('php://input'), true) ?: [];
+    $manual = is_array($body['mappings'] ?? null) ? $body['mappings'] : [];
+    $res = syncCjProductMappings($CJ_API_KEY, $manual);
+    sendJson(200, $res);
+}
+
+// Route: /api/bulk-fulfill-cj (One-time / batch sync for existing Pending Dispatch & CJ Error orders)
+if (strpos($uri, 'bulk-fulfill-cj') !== false || $endpoint === 'bulk-fulfill-cj') {
+    if (!adminPasswordIsValid($ADMIN_PASSWORD)) sendJson(401, ['success' => false, 'error' => 'Administrator authentication required.']);
+
+    // Ensure product VID mappings are synced first
     $state = loadStoreState();
-    $storedOrder = null;
-    foreach ($state['orders'] as $savedOrder) if (($savedOrder['id'] ?? '') === ($payload['orderId'] ?? '')) { $storedOrder = $savedOrder; break; }
-    if (!$storedOrder || ($storedOrder['status'] ?? '') !== 'PAID') sendJson(409, ['success' => false, 'error' => 'Order must be saved and payment verified before dispatch.']);
-    if (empty($customer['name']) || empty($customer['phone']) || empty($address['street']) || empty($address['city']) || empty($address['country']) || empty($address['zip']) || !is_array($items) || count($items) === 0) {
-        sendJson(400, ['success' => false, 'error' => 'Complete shipping details and at least one product are required.']);
+    if (empty($state['cjProductMappings'])) {
+        syncCjProductMappings($CJ_API_KEY);
+        $state = loadStoreState();
     }
-    foreach ($items as $item) {
-        if (empty($item['vid']) || (int)($item['quantity'] ?? 0) < 1) {
-            sendJson(400, ['success' => false, 'error' => 'Every order item needs a valid CJ variant ID and quantity.']);
+
+    $targetIds = [];
+    foreach (($state['orders'] ?? []) as $o) {
+        $st = $o['status'] ?? '';
+        if (in_array($st, ['PAID', 'CJ Error'], true) && empty($o['cjOrderId'])) {
+            $targetIds[] = $o['id'];
         }
     }
 
-    // CJ requires an available logistics name. Quote from CJ using the variant IDs,
-    // then pass the cheapest available method unchanged to createOrderV2.
-    $freightRes = sendJsonPost('https://developers.cjdropshipping.com/api2.0/v1/logistic/freightCalculate', [
-        'startCountryCode' => strtoupper($appConfig['cj_start_country_code'] ?? 'CN'),
-        'endCountryCode' => strtoupper($address['countryCode'] ?? ''),
-        'zip' => $address['zip'],
-        'products' => array_map(function($it) { return ['vid' => $it['vid'], 'quantity' => (int)$it['quantity']]; }, $items)
-    ], ['CJ-Access-Token: ' . $token]);
-    $freightOptions = $freightRes['data'] ?? [];
-    if (empty($freightRes['result']) || !is_array($freightOptions) || count($freightOptions) === 0) {
-        sendJson(502, ['success' => false, 'error' => $freightRes['message'] ?? 'CJ has no shipping method for this destination.', 'requestId' => $freightRes['requestId'] ?? null]);
-    }
-    usort($freightOptions, function($a, $b) { return (float)($a['logisticPrice'] ?? INF) <=> (float)($b['logisticPrice'] ?? INF); });
-    $logisticName = $freightOptions[0]['logisticName'] ?? '';
-    if ($logisticName === '') sendJson(502, ['success' => false, 'error' => 'CJ freight quote did not include a shipping method.']);
-
-    $orderPayload = [
-        'orderNumber' => $payload['orderId'] ?? ('ORD-' . time()),
-        'shippingZip' => $address['zip'],
-        'shippingCountryCode' => $address['countryCode'] ?? 'US',
-        'shippingCountry' => $address['country'],
-        'logisticName' => $logisticName,
-        'shippingProvince' => $address['state'] ?? '',
-        'shippingCity' => $address['city'],
-        'shippingAddress' => $address['street'],
-        'shippingCustomerName' => $customer['name'],
-        'shippingPhone' => $customer['phone'],
-        'payType' => 3, // Create order only
-        'products' => array_map(function($it) {
-            return [
-                'vid' => $it['vid'],
-                'sku' => $it['sku'] ?? '',
-                'quantity' => (int)$it['quantity']
-            ];
-        }, $items)
-    ];
-
-    if ($token) {
-        $cjOrderRes = sendJsonPost('https://developers.cjdropshipping.com/api2.0/v1/shopping/order/createOrderV2', $orderPayload, [
-            'CJ-Access-Token: ' . $token
-        ]);
-
-        if ($cjOrderRes && isset($cjOrderRes['result']) && $cjOrderRes['result']) {
-            echo json_encode([
-                'success' => true,
-                'cjOrderId' => $cjOrderRes['data']['orderId'] ?? ('CJ-' . time()),
-                'status' => 'PLACED_ON_CJ',
-                'source' => 'cj_live_order'
-            ]);
-            exit();
-        }
+    $results = [];
+    $succeeded = 0;
+    $failed = 0;
+    foreach ($targetIds as $oid) {
+        $r = fulfillOrderOnCJ($oid, $CJ_API_KEY, $appConfig);
+        if (!empty($r['success'])) $succeeded++;
+        else $failed++;
+        $results[] = [
+            'orderId'   => $oid,
+            'success'   => !empty($r['success']),
+            'cjOrderId' => $r['cjOrderId'] ?? null,
+            'status'    => $r['status'] ?? 'CJ Error',
+            'error'     => $r['error'] ?? null,
+        ];
     }
 
-    echo json_encode([
-        'success' => false,
-        'error' => 'CJ order was not created. Verify CJ_API_KEY and CJ response.'
+    sendJson(200, [
+        'success'   => true,
+        'processed' => count($targetIds),
+        'succeeded' => $succeeded,
+        'failed'    => $failed,
+        'results'   => $results,
     ]);
-    exit();
+}
+
+// Route: /api/sync-tracking (Pull CJ shipping status + tracking number, and push to Whop Shipments API)
+if (strpos($uri, 'sync-tracking') !== false || $endpoint === 'sync-tracking') {
+    if (!adminPasswordIsValid($ADMIN_PASSWORD)) sendJson(401, ['success' => false, 'error' => 'Administrator authentication required.']);
+    $body = json_decode(file_get_contents('php://input'), true) ?: [];
+    $targetOrderId = trim((string)($body['orderId'] ?? $_GET['orderId'] ?? ''));
+    $manualTracking = trim((string)($body['trackingNumber'] ?? ''));
+
+    $whopKey = 'apik_J6aTnjsiggCFX_C8592368_C_58defc2d1f80a9c074d06c70a72fc4f60922cad7677484572e601ca96bef97';
+    $whopCompanyId = 'biz_0DSMZeYhX5GeRy';
+    $cjToken = getAccessToken($CJ_API_KEY);
+
+    $state = loadStoreState();
+    $orders = $state['orders'] ?? [];
+
+    // Fetch existing Whop payments & shipments once for lookup/matching
+    $whopPaymentsRes = sendGet('https://api.whop.com/api/v1/payments', ['Authorization: Bearer ' . $whopKey]);
+    $whopPayments = $whopPaymentsRes['data'] ?? [];
+    $whopShipmentsRes = sendGet('https://api.whop.com/api/v1/shipments?company_id=' . $whopCompanyId, ['Authorization: Bearer ' . $whopKey]);
+    $whopShipments = $whopShipmentsRes['data'] ?? [];
+
+    $shipmentsByPayment = [];
+    foreach ($whopShipments as $sh) {
+        if (!empty($sh['payment_id'])) {
+            $shipmentsByPayment[$sh['payment_id']] = $sh;
+        }
+    }
+
+    $updatedCount = 0;
+    $pushedToWhop = 0;
+    $details = [];
+
+    foreach ($orders as &$ord) {
+        if ($targetOrderId !== '' && ($ord['id'] ?? '') !== $targetOrderId) continue;
+
+        $changed = false;
+
+        // 1. Match whopPaymentId if missing
+        if (empty($ord['whopPaymentId']) && count($whopPayments) > 0) {
+            $planId = $ord['whopPlanId'] ?? '';
+            $email  = strtolower(trim((string)($ord['customer']['email'] ?? '')));
+            foreach ($whopPayments as $wp) {
+                if (($planId !== '' && ($wp['variant_id'] ?? '') === $planId) ||
+                    ($email !== '' && strtolower(trim((string)($wp['customer_email'] ?? ''))) === $email)) {
+                    $ord['whopPaymentId'] = $wp['id'];
+                    $changed = true;
+                    break;
+                }
+            }
+        }
+
+        // 2. Apply manual tracking if provided for this order
+        if ($manualTracking !== '' && $targetOrderId !== '' && ($ord['id'] ?? '') === $targetOrderId) {
+            $ord['trackingNumber'] = $manualTracking;
+            $ord['cjShippingStatus'] = $ord['cjShippingStatus'] ?? 'SHIPPED';
+            $changed = true;
+        }
+
+        // 3. Query CJ getOrderDetail if order has cjOrderId
+        if (!empty($ord['cjOrderId']) && $cjToken) {
+            $cjDetail = sendGet('https://developers.cjdropshipping.com/api2.0/v1/shopping/order/getOrderDetail?orderId=' . urlencode($ord['cjOrderId']), [
+                'CJ-Access-Token: ' . $cjToken
+            ]);
+            logCjFulfillment("Order {$ord['id']} CJ getOrderDetail response", $cjDetail);
+            if (!empty($cjDetail['result']) && is_array($cjDetail['data'] ?? null)) {
+                $d = $cjDetail['data'];
+                $cjStatus = (string)($d['orderStatus'] ?? '');
+                $trackNo  = trim((string)($d['trackNumber'] ?? ''));
+                $carrier  = trim((string)($d['logisticName'] ?? ''));
+
+                if ($cjStatus !== '' && ($ord['cjShippingStatus'] ?? '') !== $cjStatus) {
+                    $ord['cjShippingStatus'] = $cjStatus;
+                    $changed = true;
+                }
+                if ($trackNo !== '' && ($ord['trackingNumber'] ?? '') !== $trackNo) {
+                    $ord['trackingNumber'] = $trackNo;
+                    $changed = true;
+                }
+                if ($carrier !== '' && ($ord['trackingCarrier'] ?? '') !== $carrier) {
+                    $ord['trackingCarrier'] = $carrier;
+                    $changed = true;
+                }
+            }
+        }
+
+        $payId = $ord['whopPaymentId'] ?? '';
+        $track = trim((string)($ord['trackingNumber'] ?? ''));
+
+        // 4. Refresh existing Whop shipment status if already in Whop
+        if ($payId !== '' && isset($shipmentsByPayment[$payId])) {
+            $sh = $shipmentsByPayment[$payId];
+            $ord['whopShipmentId'] = $sh['id'] ?? ($ord['whopShipmentId'] ?? '');
+            $ord['whopShipmentStatus'] = $sh['status'] ?? ($ord['whopShipmentStatus'] ?? '');
+            $ord['whopTrackingUrl'] = $sh['tracking_url'] ?? ($ord['whopTrackingUrl'] ?? '');
+            $changed = true;
+        }
+        // 5. Push tracking number to Whop Shipments API if we have tracking + payment_id and not yet in Whop
+        elseif ($payId !== '' && $track !== '' && empty($ord['whopShipmentId'])) {
+            $shipRes = sendJsonPost('https://api.whop.com/api/v1/shipments', [
+                'company_id'      => $whopCompanyId,
+                'payment_id'      => $payId,
+                'tracking_number' => $track,
+            ], ['Authorization: Bearer ' . $whopKey]);
+            logCjFulfillment("Order {$ord['id']} Whop POST /shipments response", $shipRes);
+
+            if (!empty($shipRes['id'])) {
+                $ord['whopShipmentId'] = $shipRes['id'];
+                $ord['whopShipmentStatus'] = $shipRes['status'] ?? 'pre_transit';
+                $ord['whopTrackingUrl'] = $shipRes['tracking_url'] ?? '';
+                $pushedToWhop++;
+                $changed = true;
+            } elseif (!empty($shipRes['error']['message'])) {
+                $whopErrors[] = "{$ord['id']}: " . $shipRes['error']['message'];
+            }
+        }
+
+        if ($changed) $updatedCount++;
+        $details[] = [
+            'orderId'            => $ord['id'],
+            'cjOrderId'          => $ord['cjOrderId'] ?? null,
+            'cjShippingStatus'   => $ord['cjShippingStatus'] ?? null,
+            'trackingNumber'     => $ord['trackingNumber'] ?? null,
+            'whopPaymentId'      => $payId ?: null,
+            'whopShipmentId'     => $ord['whopShipmentId'] ?? null,
+            'whopShipmentStatus' => $ord['whopShipmentStatus'] ?? null,
+        ];
+    }
+    unset($ord);
+
+    if ($updatedCount > 0) {
+        saveStoreState(['orders' => $orders]);
+    }
+
+    sendJson(200, [
+        'success'      => true,
+        'updatedCount' => $updatedCount,
+        'pushedToWhop' => $pushedToWhop,
+        'whopErrors'   => $whopErrors ?? [],
+        'details'      => $details,
+        'orders'       => $orders,
+    ]);
 }
 
 http_response_code(404);

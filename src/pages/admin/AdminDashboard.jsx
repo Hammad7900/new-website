@@ -65,11 +65,11 @@ export const AdminDashboard = () => {
 
   // Compute metrics from actual orders
   const totalOrders = orders.length;
-  const paidStatuses = ['PAID', 'PLACED_ON_CJ', 'COMPLETED', 'FULFILLED', 'SHIPPED'];
+  const paidStatuses = ['PAID', 'PLACED_ON_CJ', 'CJ ORDER CREATED', 'CJ Error', 'COMPLETED', 'FULFILLED', 'SHIPPED'];
   const totalRevenue = orders
     .filter((o) => paidStatuses.includes(o.status))
     .reduce((acc, o) => acc + (Number(o.total) || 0), 0);
-  const pendingOrders = orders.filter((o) => ['PAYMENT_REVIEW', 'PAID'].includes(o.status)).length;
+  const pendingOrders = orders.filter((o) => ['PAYMENT_REVIEW', 'PAID', 'CJ Error'].includes(o.status)).length;
   const lowStockProducts = products.filter((p) => (p.stock || 0) <= 35).length;
   const recentOrders = orders.slice(0, 5);
 
