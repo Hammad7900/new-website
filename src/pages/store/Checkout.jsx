@@ -1,6 +1,8 @@
 // src/pages/store/Checkout.jsx
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Link } from 'react-router-dom';
+import { loadWhop } from '@whop/elements';
+import { WhopElements, Checkout as WhopCheckoutProvider, CheckoutElement } from '@whop/elements-react';
 import { useCart } from '../../context/CartContext';
 import { BRAND } from '../../config/constants';
 import { ALL_COUNTRIES } from '../../data/countries';
@@ -12,6 +14,7 @@ import {
 const WHOP_API_KEY    = 'apik_J6aTnjsiggCFX_C8592368_C_58defc2d1f80a9c074d06c70a72fc4f60922cad7677484572e601ca96bef97';
 const WHOP_ACCOUNT_ID = 'biz_0DSMZeYhX5GeRy';
 const WHOP_PRODUCT_ID = 'prod_8lUVRU6hM1Bdo';
+const whopElementsPromise = typeof window !== 'undefined' ? loadWhop() : null;
 
 export const Checkout = () => {
   const { cartItems, subtotal, shipping, discountAmount, total, coupon, applyCoupon, removeCoupon, saveOrder } = useCart();
@@ -37,6 +40,8 @@ export const Checkout = () => {
   const [paymentNotice, setPaymentNotice] = useState('');
   const [confirmedOrder, setConfirmedOrder] = useState(null);
   const [whopUrl, setWhopUrl]           = useState('');
+  const [whopPlanId, setWhopPlanId]     = useState('');
+  const [useIframeFallback, setUseIframeFallback] = useState(false);
   const [currentOrderId, setCurrentOrderId] = useState('');
   const [iframeLoaded, setIframeLoaded] = useState(false);
   const pollRef = useRef(null);
@@ -200,7 +205,11 @@ export const Checkout = () => {
     } catch (_) {}
 
     // Try browser-direct Whop API call first (fastest, no PHP needed)
+    setIframeLoaded(false);
+    setUseIframeFallback(false);
+    setWhopPlanId('');
     let purchaseUrl = null;
+    let planId = '';
     try {
       const r = await fetch('https://api.whop.com/api/v1/plans', {
         method: 'POST',
@@ -215,6 +224,7 @@ export const Checkout = () => {
       if (r.ok) {
         const d = await r.json();
         purchaseUrl = d?.purchase_url || null;
+        planId = d?.id || '';
         // Also send full order data to PHP for pre-save & webhook matching
         fetch('/api/create-whop-checkout', {
           method: 'POST',
@@ -242,24 +252,30 @@ export const Checkout = () => {
           }),
         });
         const d = await r.json().catch(() => ({}));
-        if (d?.success && d?.checkoutUrl) purchaseUrl = d.checkoutUrl;
+        if (d?.success && d?.checkoutUrl) {
+          purchaseUrl = d.checkoutUrl;
+          planId = d.planId || '';
+        }
       } catch (_) {}
     }
 
-    if (!purchaseUrl) {
+    if (!purchaseUrl && !planId) {
       setStage('error');
       setPaymentNotice('Could not connect to payment gateway. Please try again.');
       return;
     }
 
-    // Do not prefill email in Whop URL so Whop does not trigger automated email OTP/login verification
     try {
-      const url = new URL(purchaseUrl);
-      if (fullName.trim()) url.searchParams.set('name', fullName.trim());
-      purchaseUrl = url.toString();
+      if (purchaseUrl) {
+        const url = new URL(purchaseUrl);
+        if (fullName.trim()) url.searchParams.set('name', fullName.trim());
+        purchaseUrl = url.toString();
+      }
     } catch (_) {}
 
-    setWhopUrl(purchaseUrl);
+    setWhopPlanId(planId);
+    if (!planId) setUseIframeFallback(true);
+    setWhopUrl(purchaseUrl || '');
     setStage('paying');
     startPolling(orderId);
   };
@@ -388,7 +404,7 @@ export const Checkout = () => {
               )}
             </div>
 
-            {/* Iframe loading state */}
+            {/* Iframe / Element loading state */}
             {!iframeLoaded && (
               <div className="flex flex-col items-center justify-center py-20 text-stone-400">
                 <Loader2 className="w-8 h-8 animate-spin mb-3" />
@@ -396,15 +412,63 @@ export const Checkout = () => {
               </div>
             )}
 
-            {/* Embedded Whop Checkout */}
-            <iframe
-              src={whopUrl}
-              title="Secure Payment"
-              onLoad={() => setIframeLoaded(true)}
-              allow="payment; camera"
-              className={`w-full border-0 transition-all duration-300 ${iframeLoaded ? 'opacity-100' : 'opacity-0 h-0'}`}
-              style={{ minHeight: iframeLoaded ? '680px' : '0' }}
-            />
+            {/* Embedded Whop Checkout (auto-prefills email & shipping address) */}
+            {!useIframeFallback && whopPlanId && whopElementsPromise ? (
+              <div className={`p-4 sm:p-6 transition-all duration-300 ${iframeLoaded ? 'opacity-100' : 'opacity-0 h-0 overflow-hidden'}`}>
+                <WhopElements elements={whopElementsPromise}>
+                  <WhopCheckoutProvider
+                    plan={whopPlanId}
+                    returnUrl={`${window.location.origin}/checkout`}
+                    onComplete={(payload) => {
+                      if (payload?.result === 'payment') {
+                        confirmOrder();
+                      }
+                    }}
+                    onLoadingChange={(loading) => {
+                      if (!loading) setIframeLoaded(true);
+                    }}
+                  >
+                    <CheckoutElement
+                      buyerEmail={email.trim()}
+                      defaultValues={{
+                        ...(phone.trim().startsWith('+') && /^\+[1-9]\d{6,14}$/.test(phone.replace(/[\s()-]/g, ''))
+                          ? { phone: phone.replace(/[\s()-]/g, '') }
+                          : {}),
+                        shippingAddress: {
+                          name: fullName.trim(),
+                          line1: street.trim(),
+                          city: city.trim(),
+                          state: stateProvince.trim() || undefined,
+                          postal_code: postalCode.trim(),
+                          country: country.toUpperCase(),
+                        },
+                        billingDetails: {
+                          name: fullName.trim(),
+                          address: {
+                            line1: street.trim(),
+                            city: city.trim(),
+                            state: stateProvince.trim() || undefined,
+                            postal_code: postalCode.trim(),
+                            country: country.toUpperCase(),
+                          },
+                        },
+                      }}
+                      onReady={() => setIframeLoaded(true)}
+                      onError={() => setUseIframeFallback(true)}
+                    />
+                  </WhopCheckoutProvider>
+                </WhopElements>
+              </div>
+            ) : (
+              <iframe
+                src={whopUrl}
+                title="Secure Payment"
+                onLoad={() => setIframeLoaded(true)}
+                allow="payment; camera"
+                className={`w-full border-0 transition-all duration-300 ${iframeLoaded ? 'opacity-100' : 'opacity-0 h-0'}`}
+                style={{ minHeight: iframeLoaded ? '680px' : '0' }}
+              />
+            )}
 
             {/* Footer note */}
             {iframeLoaded && (
