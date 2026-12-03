@@ -387,41 +387,20 @@ function maybeApplyCatalogImport($state) {
     }
     unset($ep);
 
-    $clean = deduplicateProducts(array_merge($existingProducts, $decoded));
+    $clean = deduplicateProducts($decoded);
     foreach ($clean as &$prod) {
         if (empty($prod['listedAt'])) $prod['listedAt'] = gmdate('c');
     }
     unset($prod);
 
-    // Add the AURA collection structure without deleting saved admin collections.
-    $collections = is_array($state['collections'] ?? null) ? $state['collections'] : [];
-    $existingSlugs = [];
-    foreach ($collections as $c) {
-        if (!empty($c['slug'])) $existingSlugs[strtolower(trim($c['slug']))] = true;
-    }
-    $newCollections = [
-        ['slug' => 'ready-to-wear', 'name' => 'AURA Ready to Wear', 'description' => 'Glueless, throw-on-and-go styles for easy everyday wear.'],
-        ['slug' => 'hd-lace-frontals', 'name' => 'AURA HD Lace Frontals', 'description' => 'Natural-looking lace frontal wigs in versatile textures.'],
-        ['slug' => 'lace-closures', 'name' => 'AURA Lace Closures', 'description' => 'Closure wigs with natural-looking parts and polished finishes.'],
-        ['slug' => 'short-bob-styles', 'name' => 'AURA Short & Bob Styles', 'description' => 'Short cuts, pixies and bobs for a confident, easy style.'],
-        ['slug' => 'color-highlights', 'name' => 'AURA Color & Highlights', 'description' => 'Blonde, highlighted, ginger, burgundy and ombré looks.'],
-        ['slug' => 'headband-wigs', 'name' => 'AURA Headband Wigs', 'description' => 'Comfortable headband and no-lace wig styles.'],
-        ['slug' => 'half-u-v-part', 'name' => 'AURA Half, U & V-Part', 'description' => 'Half wigs and U-part or V-part styles for a natural blend.'],
-        ['slug' => 'braided-crochet', 'name' => 'AURA Braided & Crochet', 'description' => 'Braided, crochet and protective styles.'],
-        ['slug' => 'bundles-extensions', 'name' => 'AURA Bundles & Extensions', 'description' => 'Human hair bundles, clip-ins and extensions.'],
-        ['slug' => 'signature-wigs', 'name' => 'AURA Signature Wigs', 'description' => 'Lace and human hair styles across our signature textures.'],
+    // Replace collections with clean curlygrily hair collections matching the 196 products.
+    $collections = [
+        ['id' => 'col-frontal-lace-hair', 'slug' => 'frontal-lace-hair', 'name' => 'Frontal Lace Hair', 'description' => '13x4, 13x6 & 360 HD Frontal Lace Human Hair Wigs.', 'image' => ''],
+        ['id' => 'col-curly-hair', 'slug' => 'curly-hair', 'name' => 'Curly Hair', 'description' => 'Deep Wave, Water Wave & Kinky Curly Human Hair Wigs.', 'image' => ''],
+        ['id' => 'col-straight-hair', 'slug' => 'straight-hair', 'name' => 'Straight Hair', 'description' => 'Silky Straight & Yaki Straight Human Hair Wigs.', 'image' => ''],
+        ['id' => 'col-closure-wigs', 'slug' => 'closure-wigs', 'name' => 'Closure Wigs', 'description' => '5x5, 6x6 & 7x7 HD Lace Closure Wigs.', 'image' => ''],
+        ['id' => 'col-color-wigs', 'slug' => 'color-wigs', 'name' => 'Color Wigs', 'description' => 'Burgundy, Honey Blonde, Highlight & Ombre Human Hair Wigs.', 'image' => ''],
     ];
-    foreach ($newCollections as $nc) {
-        if (empty($existingSlugs[$nc['slug']])) {
-            $collections[] = [
-                'id' => 'col-' . $nc['slug'],
-                'slug' => $nc['slug'],
-                'name' => $nc['name'],
-                'description' => $nc['description'],
-                'image' => '',
-            ];
-        }
-    }
 
     return saveStoreState([
         'products' => $clean,
