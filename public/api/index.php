@@ -29,6 +29,66 @@ function sendJson($status, $payload) {
     exit();
 }
 
+function whopMetadataValue($record, $key) {
+    if (!is_array($record)) return '';
+    $metadataCandidates = [
+        $record['metadata'] ?? null,
+        $record['payment']['metadata'] ?? null,
+        $record['membership']['metadata'] ?? null,
+        $record['checkout_session']['metadata'] ?? null,
+        $record['order']['metadata'] ?? null,
+    ];
+    foreach ($metadataCandidates as $metadata) {
+        if (is_array($metadata) && isset($metadata[$key]) && is_scalar($metadata[$key])) {
+            return trim((string)$metadata[$key]);
+        }
+    }
+    return '';
+}
+
+function matchPendingWhopOrder($pendingOrders, $planId, $orderId, $buyerEmail) {
+    if (!is_array($pendingOrders)) return null;
+    $orderId = trim((string)$orderId);
+    $planId = trim((string)$planId);
+    $buyerEmail = strtolower(trim((string)$buyerEmail));
+    if ($orderId !== '') {
+        foreach ($pendingOrders as $pending) {
+            if (trim((string)($pending['id'] ?? '')) === $orderId) return $pending;
+        }
+    }
+    if ($planId === '') return null;
+    $planMatches = array_values(array_filter($pendingOrders, function ($pending) use ($planId) {
+        return trim((string)($pending['whopPlanId'] ?? '')) === $planId;
+    }));
+    if ($buyerEmail !== '') {
+        $emailMatches = array_values(array_filter($planMatches, function ($pending) use ($buyerEmail) {
+            return strtolower(trim((string)($pending['customer']['email'] ?? ''))) === $buyerEmail;
+        }));
+        if (count($emailMatches) === 1) return $emailMatches[0];
+    }
+    return count($planMatches) === 1 ? $planMatches[0] : null;
+}
+
+function matchWhopPaymentForOrder($payments, $order) {
+    if (!is_array($payments) || !is_array($order)) return null;
+    $orderId = trim((string)($order['id'] ?? ''));
+    $planId = trim((string)($order['whopPlanId'] ?? ''));
+    $email = strtolower(trim((string)($order['customer']['email'] ?? '')));
+    foreach ($payments as $payment) {
+        if ($orderId !== '' && whopMetadataValue($payment, 'order_id') === $orderId) return $payment;
+    }
+    $candidates = array_values(array_filter($payments, function ($payment) use ($planId) {
+        return $planId !== '' && trim((string)($payment['variant_id'] ?? $payment['membership_id'] ?? '')) === $planId;
+    }));
+    if ($email !== '') {
+        $emailMatches = array_values(array_filter($candidates ?: $payments, function ($payment) use ($email) {
+            return strtolower(trim((string)($payment['customer_email'] ?? $payment['user']['email'] ?? ''))) === $email;
+        }));
+        if (count($emailMatches) === 1) return $emailMatches[0];
+    }
+    return count($candidates) === 1 ? $candidates[0] : null;
+}
+
 function loadStoreState() {
     $path = dirname(__DIR__) . '/.aura-store-data.json';
     $defaults = [
@@ -76,7 +136,19 @@ function loadStoreState() {
     ];
     if (!is_file($path)) return $defaults;
     $state = json_decode(@file_get_contents($path), true);
-    return is_array($state) ? array_merge($defaults, $state) : $defaults;
+    if (!is_array($state)) return $defaults;
+    $merged = array_merge($defaults, $state);
+    // Preserve built-in collection categories while retaining all admin-created collections.
+    $savedCollections = is_array($state['collections'] ?? null) ? $state['collections'] : [];
+    $collectionsBySlug = [];
+    foreach (array_merge($defaults['collections'], $savedCollections) as $collection) {
+        if (!is_array($collection)) continue;
+        $slug = strtolower(trim((string)($collection['slug'] ?? $collection['id'] ?? '')));
+        if ($slug === '') continue;
+        $collectionsBySlug[$slug] = array_merge($collectionsBySlug[$slug] ?? [], $collection);
+    }
+    $merged['collections'] = array_values($collectionsBySlug);
+    return $merged;
 }
 
 function allocateNextOrderNumber(&$state) {
@@ -189,38 +261,31 @@ function deduplicateAndSortOrders(&$state, $persist = false) {
     $unique = [];
     $byId = [];
     $byPayId = [];
-    $byPlanId = [];
 
     foreach ($orders as $ord) {
         if (!is_array($ord)) continue;
         $oid = trim((string)($ord['id'] ?? ''));
         $payId = trim((string)($ord['whopPaymentId'] ?? ''));
-        $planId = trim((string)($ord['whopPlanId'] ?? ''));
 
         $matchIdx = null;
         if ($oid !== '' && isset($byId[$oid])) {
             $matchIdx = $byId[$oid];
         } elseif ($payId !== '' && isset($byPayId[$payId])) {
             $matchIdx = $byPayId[$payId];
-        } elseif ($planId !== '' && isset($byPlanId[$planId])) {
-            $matchIdx = $byPlanId[$planId];
         }
 
         if ($matchIdx !== null) {
             $unique[$matchIdx] = mergeDuplicateOrders($unique[$matchIdx], $ord);
             $mergedId = trim((string)($unique[$matchIdx]['id'] ?? ''));
             $mergedPay = trim((string)($unique[$matchIdx]['whopPaymentId'] ?? ''));
-            $mergedPlan = trim((string)($unique[$matchIdx]['whopPlanId'] ?? ''));
             if ($mergedId !== '') $byId[$mergedId] = $matchIdx;
             if ($mergedPay !== '') $byPayId[$mergedPay] = $matchIdx;
-            if ($mergedPlan !== '') $byPlanId[$mergedPlan] = $matchIdx;
         } else {
             $idx = count($unique);
             if ($oid !== '') $ord['id'] = $oid;
             $unique[] = $ord;
             if ($oid !== '') $byId[$oid] = $idx;
             if ($payId !== '') $byPayId[$payId] = $idx;
-            if ($planId !== '') $byPlanId[$planId] = $idx;
         }
     }
 
@@ -289,7 +354,7 @@ function deduplicateProducts($items) {
 }
 
 function maybeApplyCatalogImport($state) {
-    $importKey = 'hair_colors_v3';
+    $importKey = 'only_new_196_v5';
     $importFile = __DIR__ . '/import_catalog.json';
     if (($state['catalogImportedKey'] ?? '') === $importKey || !is_file($importFile)) {
         return $state;
@@ -305,6 +370,14 @@ function maybeApplyCatalogImport($state) {
         if (!empty($item['id'])) $catalogById[$item['id']] = $item;
     }
     $existingProducts = is_array($state['products'] ?? null) ? $state['products'] : [];
+    // Remove only products from the previous bundled demo catalog. Keep all
+    // unrelated/admin-created products and every other saved store setting.
+    $legacyIdsFile = __DIR__ . '/legacy_catalog_ids.json';
+    $legacyIds = is_file($legacyIdsFile) ? json_decode(@file_get_contents($legacyIdsFile), true) : [];
+    $legacyIdSet = array_fill_keys(is_array($legacyIds) ? $legacyIds : [], true);
+    $existingProducts = array_values(array_filter($existingProducts, function ($product) use ($legacyIdSet) {
+        return empty($legacyIdSet[(string)($product['id'] ?? '')]);
+    }));
     foreach ($existingProducts as &$ep) {
         $epId = $ep['id'] ?? '';
         if ($epId !== '' && isset($catalogById[$epId])) {
@@ -320,21 +393,23 @@ function maybeApplyCatalogImport($state) {
     }
     unset($prod);
 
-    // Ensure new hair collections exist without altering or removing any existing collections
+    // Add the AURA collection structure without deleting saved admin collections.
     $collections = is_array($state['collections'] ?? null) ? $state['collections'] : [];
     $existingSlugs = [];
     foreach ($collections as $c) {
         if (!empty($c['slug'])) $existingSlugs[strtolower(trim($c['slug']))] = true;
     }
     $newCollections = [
-        ['slug' => 'burgundy-wigs', 'name' => 'BURGUNDY WIGS', 'description' => 'Rich Burgundy & 99J Wine Red Human Hair Lace Wigs.'],
-        ['slug' => 'ginger-wigs', 'name' => 'GINGER WIGS', 'description' => 'Vibrant Ginger, Copper & Spice Orange Human Hair Lace Wigs.'],
-        ['slug' => 'kinky-wigs', 'name' => 'KINKY WIGS', 'description' => 'Natural Kinky Curly & Kinky Straight Textured Human Hair Wigs.'],
-        ['slug' => 'ombre-wigs', 'name' => 'OMBRE WIGS', 'description' => 'Seamless Two-Tone & Rooted Ombre Human Hair Lace Wigs.'],
-        ['slug' => 'closure-wigs', 'name' => 'Closure Lace Wigs', 'description' => '5x5, 7x6 & 4x4 HD Closure Wigs — natural parting, beginner-friendly fit.'],
-        ['slug' => 'glueless-wigs', 'name' => 'Glueless Wear & Go', 'description' => 'Minimalist & Ready-to-Wear Glueless Wigs — breathable caps, zero adhesive needed.'],
-        ['slug' => 'headband-vpart-wigs', 'name' => 'Headband & V/U-Part', 'description' => 'Quick Blend-In V-Part, U-Part & Headband Wigs — effortless everyday styling.'],
-        ['slug' => 'highlight-braided-wigs', 'name' => 'Highlights & Braided', 'description' => 'Honey Blonde, Balayage Highlights & Hand-Braided Lace Wigs.'],
+        ['slug' => 'ready-to-wear', 'name' => 'AURA Ready to Wear', 'description' => 'Glueless, throw-on-and-go styles for easy everyday wear.'],
+        ['slug' => 'hd-lace-frontals', 'name' => 'AURA HD Lace Frontals', 'description' => 'Natural-looking lace frontal wigs in versatile textures.'],
+        ['slug' => 'lace-closures', 'name' => 'AURA Lace Closures', 'description' => 'Closure wigs with natural-looking parts and polished finishes.'],
+        ['slug' => 'short-bob-styles', 'name' => 'AURA Short & Bob Styles', 'description' => 'Short cuts, pixies and bobs for a confident, easy style.'],
+        ['slug' => 'color-highlights', 'name' => 'AURA Color & Highlights', 'description' => 'Blonde, highlighted, ginger, burgundy and ombré looks.'],
+        ['slug' => 'headband-wigs', 'name' => 'AURA Headband Wigs', 'description' => 'Comfortable headband and no-lace wig styles.'],
+        ['slug' => 'half-u-v-part', 'name' => 'AURA Half, U & V-Part', 'description' => 'Half wigs and U-part or V-part styles for a natural blend.'],
+        ['slug' => 'braided-crochet', 'name' => 'AURA Braided & Crochet', 'description' => 'Braided, crochet and protective styles.'],
+        ['slug' => 'bundles-extensions', 'name' => 'AURA Bundles & Extensions', 'description' => 'Human hair bundles, clip-ins and extensions.'],
+        ['slug' => 'signature-wigs', 'name' => 'AURA Signature Wigs', 'description' => 'Lace and human hair styles across our signature textures.'],
     ];
     foreach ($newCollections as $nc) {
         if (empty($existingSlugs[$nc['slug']])) {
@@ -444,6 +519,35 @@ function sendJsonPost($url, $data, $headers = []) {
     $response = curl_exec($ch);
     curl_close($ch);
         return is_string($response) ? json_decode($response, true) : null;
+}
+
+function sendJsonPatch($url, $data, $headers = []) {
+    $requestHeaders = array_merge(['Content-Type: application/json'], $headers);
+    if (!function_exists('curl_init')) {
+        $context = stream_context_create([
+            'http' => [
+                'method' => 'PATCH',
+                'header' => implode("\r\n", $requestHeaders),
+                'content' => json_encode($data),
+                'timeout' => 30,
+                'ignore_errors' => true,
+            ],
+            'ssl' => ['verify_peer' => true, 'verify_peer_name' => true],
+        ]);
+        $response = @file_get_contents($url, false, $context);
+        return $response ? json_decode($response, true) : null;
+    }
+    $ch = curl_init($url);
+    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+    curl_setopt($ch, CURLOPT_CUSTOMREQUEST, 'PATCH');
+    curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($data));
+    curl_setopt($ch, CURLOPT_HTTPHEADER, $requestHeaders);
+    curl_setopt($ch, CURLOPT_TIMEOUT, 30);
+    curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
+    curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 2);
+    $response = curl_exec($ch);
+    curl_close($ch);
+    return is_string($response) ? json_decode($response, true) : null;
 }
 
 // Robust HTTP GET helper with SSL compatibility for Hostinger
@@ -1225,7 +1329,7 @@ if (str_ends_with($uri, '/orders')) {
     if ($_SERVER['REQUEST_METHOD'] === 'PATCH') {
         if (!adminPasswordIsValid($ADMIN_PASSWORD)) sendJson(401, ['success' => false, 'error' => 'Administrator authentication required.']);
         $body = json_decode(file_get_contents('php://input'), true) ?: [];
-        $allowed = ['PAYMENT_REVIEW', 'PAID', 'PLACED_ON_CJ', 'CJ ORDER CREATED', 'CJ Error', 'DISPATCHED'];
+        $allowed = ['PAYMENT_REVIEW', 'PAID', 'PLACED_ON_CJ', 'CJ ORDER CREATED', 'CJ Error', 'DISPATCHED', 'DELIVERED', 'CANCELLED'];
         if (empty($body['id'])) sendJson(400, ['success' => false, 'error' => 'Order ID required.']);
         $hasStatus = isset($body['status']);
         if ($hasStatus && !in_array($body['status'], $allowed, true)) sendJson(400, ['success' => false, 'error' => 'Invalid order status update.']);
@@ -1813,6 +1917,9 @@ if (strpos($uri, 'whop-webhook') !== false || $endpoint === 'whop-webhook') {
 
     $action   = $event['action'] ?? $event['type'] ?? '';
     $data     = $event['data'] ?? $event;
+    $metadataOrderId = whopMetadataValue($data, 'order_id');
+    $metadataCouponCode = strtoupper(whopMetadataValue($data, 'coupon_code'));
+    $metadataDiscount = (float)whopMetadataValue($data, 'discount_amount');
     $planId   = $data['membership']['plan_id'] ?? $data['variant_id'] ?? $data['plan_id'] ?? $data['object']['plan_id'] ?? null;
     $payId    = $data['id'] ?? $data['payment']['id'] ?? null;
     $whopProdId = $data['product_id'] ?? ($data['line_items'][0]['product_id'] ?? '');
@@ -1840,13 +1947,8 @@ if (strpos($uri, 'whop-webhook') !== false || $endpoint === 'whop-webhook') {
 
     $state = loadStoreState();
 
-    // Find pending order by whopPlanId
-    $matched = null;
-    if ($planId) {
-        foreach (($state['pendingWhopOrders'] ?? []) as $po) {
-            if (($po['whopPlanId'] ?? '') === $planId) { $matched = $po; break; }
-        }
-    }
+    // Prefer the checkout's exact order reference; only fall back to an unambiguous plan/customer match.
+    $matched = matchPendingWhopOrder($state['pendingWhopOrders'] ?? [], $planId, $metadataOrderId, $buyerEmail);
 
     $mappedShipping = [
         'name'        => $whopShipping['name'] ?? $buyerName,
@@ -1867,6 +1969,8 @@ if (strpos($uri, 'whop-webhook') !== false || $endpoint === 'whop-webhook') {
             'whopBuyer'     => $buyerEmail,
             'whopPaymentId' => $payId,
         ]);
+        if (empty($order['couponCode']) && $metadataCouponCode !== '') $order['couponCode'] = $metadataCouponCode;
+        if ((float)($order['discountAmount'] ?? 0) <= 0 && $metadataDiscount > 0) $order['discountAmount'] = $metadataDiscount;
         if (empty($order['customer']['name']) && $buyerName)  $order['customer']['name']  = $buyerName;
         if (empty($order['customer']['email']) && $buyerEmail) $order['customer']['email'] = $buyerEmail;
         if (empty($order['customer']['phone']) && $buyerPhone) $order['customer']['phone'] = $buyerPhone;
@@ -1934,20 +2038,23 @@ if (strpos($uri, 'whop-webhook') !== false || $endpoint === 'whop-webhook') {
         sendJson(200, ['success' => true, 'orderId' => $order['id'], 'cjFulfillment' => $cjResult]);
     }
 
-    // No matching pending order — first check if order already exists in $state['orders'] by whopPaymentId or whopPlanId
+    // No matching pending order — check for this specific payment/order, not its reusable plan.
     $existingWebhookIdx = null;
     foreach ($state['orders'] as $idx => $eo) {
-        if ((!empty($payId) && ($eo['whopPaymentId'] ?? '') === $payId)
-            || (!empty($planId) && ($eo['whopPlanId'] ?? '') === $planId)) {
+        if (($metadataOrderId !== '' && trim((string)($eo['id'] ?? '')) === $metadataOrderId)
+            || (!empty($payId) && ($eo['whopPaymentId'] ?? '') === $payId)) {
             $existingWebhookIdx = $idx;
             break;
         }
     }
     if ($existingWebhookIdx !== null) {
         $existingOrd = $state['orders'][$existingWebhookIdx];
+        $enriched = false;
         if (empty($existingOrd['whopPaymentId']) && $payId) $existingOrd['whopPaymentId'] = $payId;
         if (empty($existingOrd['whopPlanId']) && $planId) $existingOrd['whopPlanId'] = $planId;
         if (empty($existingOrd['whopBuyer']) && $buyerEmail) $existingOrd['whopBuyer'] = $buyerEmail;
+        if (empty($existingOrd['couponCode']) && $metadataCouponCode !== '') { $existingOrd['couponCode'] = $metadataCouponCode; $enriched = true; }
+        if ((float)($existingOrd['discountAmount'] ?? 0) <= 0 && $metadataDiscount > 0) { $existingOrd['discountAmount'] = $metadataDiscount; $enriched = true; }
         $state['orders'][$existingWebhookIdx] = $existingOrd;
         deduplicateAndSortOrders($state, true);
         sendJson(200, ['received' => true, 'orderId' => $existingOrd['id'], 'note' => 'already recorded']);
@@ -1983,9 +2090,9 @@ if (strpos($uri, 'whop-webhook') !== false || $endpoint === 'whop-webhook') {
         'items'           => $whopItems,
         'subtotal'        => $paidAmount,
         'shipping'        => 0,
-        'discountAmount'  => 0,
         'total'           => $paidAmount,
-        'couponCode'      => null,
+        'couponCode'      => $metadataCouponCode !== '' ? $metadataCouponCode : null,
+        'discountAmount'  => max(0, $metadataDiscount),
         'paymentMethod'   => 'Whop (Webhook Confirmed)',
         'whopPlanId'      => $planId,
         'whopPaymentId'   => $payId,
@@ -2095,26 +2202,22 @@ if (strpos($uri, 'sync-whop-orders') !== false || $endpoint === 'sync-whop-order
 
         $payId = trim((string)($pay['id'] ?? ''));
         $planId = trim((string)($pay['variant_id'] ?? $pay['membership_id'] ?? ''));
+        $metadataOrderId = whopMetadataValue($pay, 'order_id');
+        $metadataCouponCode = strtoupper(whopMetadataValue($pay, 'coupon_code'));
+        $metadataDiscount = (float)whopMetadataValue($pay, 'discount_amount');
 
         // Check if matched in pendingWhopOrders
-        $matchedPending = null;
-        if (!empty($state['pendingWhopOrders'])) {
-            foreach ($state['pendingWhopOrders'] as $po) {
-                if ($planId !== '' && trim((string)($po['whopPlanId'] ?? '')) === $planId) {
-                    $matchedPending = $po;
-                    break;
-                }
-            }
-        }
+        $customerEmail = $pay['customer_email'] ?? $pay['user']['email'] ?? '';
+        $matchedPending = matchPendingWhopOrder($state['pendingWhopOrders'] ?? [], $planId, $metadataOrderId, $customerEmail);
         $pendingId = $matchedPending ? trim((string)($matchedPending['id'] ?? '')) : '';
 
         // Check if already in orders by whopPaymentId, whopPlanId, id, or pendingId
         $existingIdx = null;
         foreach ($existingOrders as $idx => $o) {
             $oid = trim((string)($o['id'] ?? ''));
-            if (($payId !== '' && ($o['whopPaymentId'] ?? '') === $payId)
+            if (($metadataOrderId !== '' && $oid === $metadataOrderId)
+                || ($payId !== '' && ($o['whopPaymentId'] ?? '') === $payId)
                 || ($payId !== '' && $oid === $payId)
-                || ($planId !== '' && trim((string)($o['whopPlanId'] ?? '')) === $planId)
                 || ($pendingId !== '' && $oid === $pendingId)) {
                 $existingIdx = $idx;
                 break;
@@ -2138,6 +2241,8 @@ if (strpos($uri, 'sync-whop-orders') !== false || $endpoint === 'sync-whop-order
                 $state['pendingWhopOrders'] = array_values(array_filter($state['pendingWhopOrders'], fn($p) => trim((string)($p['id'] ?? '')) !== $pendingId));
                 $changedExisting = true;
             }
+            if (empty($prev['couponCode']) && $metadataCouponCode !== '') { $prev['couponCode'] = $metadataCouponCode; $changedExisting = true; }
+            if ((float)($prev['discountAmount'] ?? 0) <= 0 && $metadataDiscount > 0) { $prev['discountAmount'] = $metadataDiscount; $changedExisting = true; }
             if ($changedExisting) {
                 $existingOrders[$existingIdx] = $prev;
                 $enrichedExisting = true;
@@ -2146,7 +2251,6 @@ if (strpos($uri, 'sync-whop-orders') !== false || $endpoint === 'sync-whop-order
         }
 
         $customerName = $pay['shipping_address']['name'] ?? $pay['billing_address']['name'] ?? $pay['user']['name'] ?? $pay['user']['username'] ?? 'Customer';
-        $customerEmail = $pay['customer_email'] ?? $pay['user']['email'] ?? '';
         $customerPhone = $pay['customer_phone'] ?? '';
         $amount = (float)($pay['total']['amount'] ?? $pay['amount_charged']['amount'] ?? 19.99);
 
@@ -2169,6 +2273,8 @@ if (strpos($uri, 'sync-whop-orders') !== false || $endpoint === 'sync-whop-order
                 'paidAt'        => $pay['paid_at'] ?? gmdate('c'),
                 'paymentMethod' => $paymentMethod,
             ]);
+            if (empty($order['couponCode']) && $metadataCouponCode !== '') $order['couponCode'] = $metadataCouponCode;
+            if ((float)($order['discountAmount'] ?? 0) <= 0 && $metadataDiscount > 0) $order['discountAmount'] = $metadataDiscount;
             if (empty($order['customer']['email']) && $customerEmail) $order['customer']['email'] = $customerEmail;
             if (empty($order['shippingAddress']['street']) && !empty($shippingAddr['street'])) $order['shippingAddress'] = $shippingAddr;
             $existingOrders = array_merge([$order], $existingOrders);
@@ -2195,9 +2301,9 @@ if (strpos($uri, 'sync-whop-orders') !== false || $endpoint === 'sync-whop-order
                 ],
                 'subtotal'        => $amount,
                 'shipping'        => 0,
-                'discountAmount'  => 0,
+                'discountAmount'  => max(0, $metadataDiscount),
                 'total'           => $amount,
-                'couponCode'      => null,
+                'couponCode'      => $metadataCouponCode !== '' ? $metadataCouponCode : null,
                 'paymentMethod'   => $paymentMethod,
                 'whopPaymentId'   => $payId,
                 'whopPlanId'      => $planId,
@@ -2412,9 +2518,9 @@ if (strpos($uri, 'sync-tracking') !== false || $endpoint === 'sync-tracking') {
     $orders = $state['orders'] ?? [];
 
     // Fetch existing Whop payments & shipments once for lookup/matching
-    $whopPaymentsRes = sendGet('https://api.whop.com/api/v1/payments', ['Authorization: Bearer ' . $whopKey]);
+    $whopPaymentsRes = sendGet('https://api.whop.com/api/v1/payments?first=100', ['Authorization: Bearer ' . $whopKey]);
     $whopPayments = $whopPaymentsRes['data'] ?? [];
-    $whopShipmentsRes = sendGet('https://api.whop.com/api/v1/shipments?company_id=' . $whopCompanyId, ['Authorization: Bearer ' . $whopKey]);
+    $whopShipmentsRes = sendGet('https://api.whop.com/api/v1/shipments?account_id=' . rawurlencode($whopCompanyId), ['Authorization: Bearer ' . $whopKey]);
     $whopShipments = $whopShipmentsRes['data'] ?? [];
 
     $shipmentsByPayment = [];
@@ -2435,22 +2541,18 @@ if (strpos($uri, 'sync-tracking') !== false || $endpoint === 'sync-tracking') {
 
         // 1. Match whopPaymentId if missing
         if (empty($ord['whopPaymentId']) && count($whopPayments) > 0) {
-            $planId = $ord['whopPlanId'] ?? '';
-            $email  = strtolower(trim((string)($ord['customer']['email'] ?? '')));
-            foreach ($whopPayments as $wp) {
-                if (($planId !== '' && ($wp['variant_id'] ?? '') === $planId) ||
-                    ($email !== '' && strtolower(trim((string)($wp['customer_email'] ?? ''))) === $email)) {
-                    $ord['whopPaymentId'] = $wp['id'];
-                    $changed = true;
-                    break;
-                }
+            $matchedPayment = matchWhopPaymentForOrder($whopPayments, $ord);
+            if ($matchedPayment && !empty($matchedPayment['id'])) {
+                $ord['whopPaymentId'] = $matchedPayment['id'];
+                $changed = true;
             }
         }
 
         // 2. Apply manual tracking if provided for this order
         if ($manualTracking !== '' && $targetOrderId !== '' && ($ord['id'] ?? '') === $targetOrderId) {
             $ord['trackingNumber'] = $manualTracking;
-            $ord['cjShippingStatus'] = $ord['cjShippingStatus'] ?? 'SHIPPED';
+            $ord['cjShippingStatus'] = 'SHIPPED';
+            if (($ord['status'] ?? '') !== 'DELIVERED') $ord['status'] = 'DISPATCHED';
             $changed = true;
         }
 
@@ -2462,12 +2564,17 @@ if (strpos($uri, 'sync-tracking') !== false || $endpoint === 'sync-tracking') {
             logCjFulfillment("Order {$ord['id']} CJ getOrderDetail response", $cjDetail);
             if (!empty($cjDetail['result']) && is_array($cjDetail['data'] ?? null)) {
                 $d = $cjDetail['data'];
-                $cjStatus = (string)($d['orderStatus'] ?? '');
+                $cjStatus = strtoupper(trim((string)($d['orderStatus'] ?? '')));
                 $trackNo  = trim((string)($d['trackNumber'] ?? ''));
                 $carrier  = trim((string)($d['logisticName'] ?? ''));
 
                 if ($cjStatus !== '' && ($ord['cjShippingStatus'] ?? '') !== $cjStatus) {
                     $ord['cjShippingStatus'] = $cjStatus;
+                    $changed = true;
+                }
+                $storeStatus = ['SHIPPED' => 'DISPATCHED', 'DELIVERED' => 'DELIVERED', 'CANCELLED' => 'CANCELLED'][$cjStatus] ?? null;
+                if ($storeStatus && ($ord['status'] ?? '') !== $storeStatus) {
+                    $ord['status'] = $storeStatus;
                     $changed = true;
                 }
                 if ($trackNo !== '' && ($ord['trackingNumber'] ?? '') !== $trackNo) {
@@ -2487,15 +2594,35 @@ if (strpos($uri, 'sync-tracking') !== false || $endpoint === 'sync-tracking') {
         // 4. Refresh existing Whop shipment status if already in Whop
         if ($payId !== '' && isset($shipmentsByPayment[$payId])) {
             $sh = $shipmentsByPayment[$payId];
-            $ord['whopShipmentId'] = $sh['id'] ?? ($ord['whopShipmentId'] ?? '');
-            $ord['whopShipmentStatus'] = $sh['status'] ?? ($ord['whopShipmentStatus'] ?? '');
-            $ord['whopTrackingUrl'] = $sh['tracking_url'] ?? ($ord['whopTrackingUrl'] ?? '');
-            $changed = true;
+            foreach (['id' => 'whopShipmentId', 'status' => 'whopShipmentStatus', 'tracking_url' => 'whopTrackingUrl'] as $remoteKey => $localKey) {
+                if (!empty($sh[$remoteKey]) && ($ord[$localKey] ?? '') !== $sh[$remoteKey]) {
+                    $ord[$localKey] = $sh[$remoteKey];
+                    $changed = true;
+                }
+            }
+            if (!empty($sh['tracking_number']) && ($ord['whopTrackingNumber'] ?? '') !== $sh['tracking_number']) {
+                $ord['whopTrackingNumber'] = $sh['tracking_number'];
+                $changed = true;
+            }
+            if (!empty($ord['whopShipmentId']) && $track !== '' && $track !== ($sh['tracking_number'] ?? '')) {
+                $patchRes = sendJsonPatch('https://api.whop.com/api/v1/shipments/' . rawurlencode($ord['whopShipmentId']), [
+                    'tracking_number' => $track,
+                ], ['Authorization: Bearer ' . $whopKey]);
+                logCjFulfillment("Order {$ord['id']} Whop PATCH shipment response", $patchRes);
+                if (!empty($patchRes['id'])) {
+                    $ord['whopTrackingNumber'] = $patchRes['tracking_number'] ?? $track;
+                    $ord['whopShipmentStatus'] = $patchRes['status'] ?? $ord['whopShipmentStatus'];
+                    $ord['whopTrackingUrl'] = $patchRes['tracking_url'] ?? $ord['whopTrackingUrl'];
+                    $changed = true;
+                } elseif (!empty($patchRes['error']['message'])) {
+                    $whopErrors[] = "{$ord['id']}: " . $patchRes['error']['message'];
+                }
+            }
         }
         // 5. Push tracking number to Whop Shipments API if we have tracking + payment_id and not yet in Whop
         elseif ($payId !== '' && $track !== '' && empty($ord['whopShipmentId'])) {
             $shipRes = sendJsonPost('https://api.whop.com/api/v1/shipments', [
-                'company_id'      => $whopCompanyId,
+                'account_id'      => $whopCompanyId,
                 'payment_id'      => $payId,
                 'tracking_number' => $track,
             ], ['Authorization: Bearer ' . $whopKey]);

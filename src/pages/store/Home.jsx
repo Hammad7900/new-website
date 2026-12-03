@@ -190,30 +190,31 @@ export const Home = () => {
   const [activeCategory, setActiveCategory] = useState('All');
   const [searchQuery, setSearchQuery] = useState('');
   const [sortBy, setSortBy] = useState('popular');
-  const [visibleCount, setVisibleCount] = useState(8);
+  const [visibleCount, setVisibleCount] = useState(12);
 
   useEffect(() => {
     let isMounted = true;
-    fetchCollections()
-      .then((cols) => { if (isMounted) setCollections(cols || []); })
-      .catch(() => {});
-
     setLoading(true);
     setCatalogError('');
-    fetchStoreProducts()
-      .then((res) => {
-        if (isMounted && res && Array.isArray(res.data)) {
-          setAllListedProducts(res.data);
-          setProducts(res.data);
+    // Product fetch runs the one-time catalog migration. Fetch saved collection
+    // names after it so the initial homepage never flashes generated labels.
+    Promise.allSettled([fetchStoreProducts()])
+      .then(async ([productResult]) => {
+        const [collectionResult] = await Promise.allSettled([fetchCollections()]);
+        return { productResult, collectionResult };
+      })
+      .then(({ collectionResult, productResult }) => {
+        if (!isMounted) return;
+        setCollections(collectionResult.status === 'fulfilled' ? collectionResult.value || [] : []);
+        if (productResult.status === 'fulfilled' && Array.isArray(productResult.value?.data)) {
+          setAllListedProducts(productResult.value.data);
+          setProducts(productResult.value.data);
+        } else if (productResult.status === 'rejected') {
+          console.error('Failed to load products', productResult.reason);
+          setCatalogError(productResult.reason?.message || 'Could not load products from the catalog.');
         }
       })
-      .catch((e) => {
-        console.error('Failed to load products', e);
-        if (isMounted) setCatalogError(e.message || 'Could not load products from the catalog.');
-      })
-      .finally(() => {
-        if (isMounted) setLoading(false);
-      });
+      .finally(() => { if (isMounted) setLoading(false); });
     return () => { isMounted = false; };
   }, []);
 
@@ -303,7 +304,22 @@ export const Home = () => {
   });
 
   // Display ALL collections created by admin (not capped at 4!)
-  const displayCollections = collections.length > 0 ? collections : DEFAULT_COLLECTIONS;
+  const displayCollections = React.useMemo(() => {
+    // Build the storefront collection cards only from saved admin collections and
+    // collections actually assigned to listed products. Avoid demo categories.
+    const bySlug = new Map();
+    collections.forEach((collection) => {
+      const slug = (collection.slug || collection.id || '').toLowerCase();
+      if (slug) bySlug.set(slug, { ...bySlug.get(slug), ...collection });
+    });
+    allListedProducts.forEach((product) => {
+      const slug = String(product.collectionSlug || '').trim().toLowerCase();
+      if (!slug || bySlug.has(slug)) return;
+      const name = slug.replace(/-/g, ' ').replace(/\b\w/g, (letter) => letter.toUpperCase());
+      bySlug.set(slug, { id: `col-${slug}`, slug, name, description: '', image: '' });
+    });
+    return [...bySlug.values()];
+  }, [collections, allListedProducts]);
   const activeCollectionObj = displayCollections.find(
     (c) => (c.slug || '').toLowerCase() === activeCategory.toLowerCase()
   );
@@ -404,7 +420,7 @@ export const Home = () => {
             {(() => {
               const usedImages = new Set();
               return displayCollections
-                .filter((col) => (collectionCounts[col.slug?.toLowerCase()] ?? 0) > 0 || displayCollections.length <= 8)
+                .filter((col) => (collectionCounts[col.slug?.toLowerCase()] ?? 0) > 0)
                 .map((col, idx) => {
                   const img = getCollectionImage(col, allListedProducts, idx, usedImages);
                   const count = collectionCounts[col.slug?.toLowerCase()] ?? 0;
