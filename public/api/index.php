@@ -109,14 +109,11 @@ function loadStoreState() {
             'tierBeyond10' => 1.0,
         ],
         'collections' => [
-            ['id' => 'col-human-hair-wigs', 'name' => 'Human Hair Wigs', 'slug' => 'human-hair-wigs', 'description' => 'Raw Human Hair & HD Lace Wigs — 100% unprocessed, glueless wear & go.', 'image' => 'https://images.unsplash.com/photo-1595476108010-b4d1f102b1b1?auto=format&fit=crop&w=800&q=80'],
-            ['id' => 'col-curly-wigs', 'name' => 'Curly Wigs', 'slug' => 'curly-wigs', 'description' => 'Couture Curly & Deep Wave Wigs — bouncy curls, invisible HD lace.', 'image' => 'https://images.unsplash.com/photo-1560869713-7d0a29430803?auto=format&fit=crop&w=800&q=80'],
-            ['id' => 'col-dresses', 'name' => 'Dresses', 'slug' => 'dresses', 'description' => 'Atelier Dresses & Evening Couture — from casual chic to full glamour.', 'image' => 'https://images.unsplash.com/photo-1515372039744-b8f02a3ae446?auto=format&fit=crop&w=800&q=80'],
-            ['id' => 'col-bags', 'name' => 'Bags', 'slug' => 'bags', 'description' => 'Designer Handbags & Leather Goods — structured luxury for every occasion.', 'image' => 'https://images.unsplash.com/photo-1584917865442-de89df76afd3?auto=format&fit=crop&w=800&q=80'],
-            ['id' => 'col-winter-wear', 'name' => 'Winter Wear', 'slug' => 'winter-wear', 'description' => 'Winter Cashmere & Luxury Coats — warmth wrapped in couture.', 'image' => 'https://images.unsplash.com/photo-1539571696357-5a69c17a67c6?auto=format&fit=crop&w=800&q=80'],
-            ['id' => 'col-jewelry', 'name' => 'Jewelry', 'slug' => 'jewelry', 'description' => 'Fine Jewelry, Chains & Diamonds — pure gold accents and radiant pendants.', 'image' => 'https://images.unsplash.com/photo-1599643478518-a784e5dc4c8f?auto=format&fit=crop&w=800&q=80'],
-            ['id' => 'col-gym-wear', 'name' => 'Gym Wear', 'slug' => 'gym-wear', 'description' => 'Atelier Active & Luxury Gym Wear — performance meets premium fabric.', 'image' => 'https://images.unsplash.com/photo-1518611012118-696072aa579a?auto=format&fit=crop&w=800&q=80'],
-            ['id' => 'col-watches', 'name' => 'Watches', 'slug' => 'watches', 'description' => 'Horology & Precision Watches — timeless movements, sapphire crystal.', 'image' => 'https://images.unsplash.com/photo-1524805444758-089113d48a6d?auto=format&fit=crop&w=800&q=80'],
+            ['id' => 'col-frontal-lace-hair', 'name' => 'Frontal Lace Hair', 'slug' => 'frontal-lace-hair', 'description' => '13x4, 13x6 & 360 HD Frontal Lace Human Hair Wigs.', 'image' => ''],
+            ['id' => 'col-curly-hair', 'name' => 'Curly Hair', 'slug' => 'curly-hair', 'description' => 'Deep Wave, Water Wave & Kinky Curly Human Hair Wigs.', 'image' => ''],
+            ['id' => 'col-straight-hair', 'name' => 'Straight Hair', 'slug' => 'straight-hair', 'description' => 'Silky Straight & Yaki Straight Human Hair Wigs.', 'image' => ''],
+            ['id' => 'col-closure-wigs', 'name' => 'Closure Wigs', 'slug' => 'closure-wigs', 'description' => '5x5, 6x6 & 7x7 HD Lace Closure Wigs.', 'image' => ''],
+            ['id' => 'col-color-wigs', 'name' => 'Color Wigs', 'slug' => 'color-wigs', 'description' => 'Burgundy, Honey Blonde, Highlight & Ombre Human Hair Wigs.', 'image' => ''],
         ],
         'adminPassword' => '',
         'adminMasterKey' => '',
@@ -138,16 +135,9 @@ function loadStoreState() {
     $state = json_decode(@file_get_contents($path), true);
     if (!is_array($state)) return $defaults;
     $merged = array_merge($defaults, $state);
-    // Preserve built-in collection categories while retaining all admin-created collections.
-    $savedCollections = is_array($state['collections'] ?? null) ? $state['collections'] : [];
-    $collectionsBySlug = [];
-    foreach (array_merge($defaults['collections'], $savedCollections) as $collection) {
-        if (!is_array($collection)) continue;
-        $slug = strtolower(trim((string)($collection['slug'] ?? $collection['id'] ?? '')));
-        if ($slug === '') continue;
-        $collectionsBySlug[$slug] = array_merge($collectionsBySlug[$slug] ?? [], $collection);
+    if (isset($state['collections']) && is_array($state['collections'])) {
+        $merged['collections'] = array_values($state['collections']);
     }
-    $merged['collections'] = array_values($collectionsBySlug);
     return $merged;
 }
 
