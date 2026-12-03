@@ -232,15 +232,15 @@ export const Home = () => {
       }
       if (picked.length >= 14) break;
     }
-    // Second pass: fill up to 14 if fewer than 14 collections
-    if (picked.length < 14) {
+    // Second pass: fill up to 24 if fewer than 24 collections
+    if (picked.length < 24) {
       const pickedIds = new Set(picked.map((x) => x.id));
       for (const p of allListedProducts) {
         if (!pickedIds.has(p.id) && p.images?.[0]) {
           picked.push(p);
           pickedIds.add(p.id);
         }
-        if (picked.length >= 14) break;
+        if (picked.length >= 24) break;
       }
     }
     return picked;
