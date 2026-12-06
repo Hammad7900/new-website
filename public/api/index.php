@@ -340,6 +340,22 @@ function deduplicateAndSortOrders(&$state, $persist = false) {
     if ($persist && ($changed || $nextChanged)) {
         $patch = ['orders' => $unique];
         if ($nextChanged) $patch['nextOrderNumber'] = $state['nextOrderNumber'];
+        // Remove paid customers from abandonedCheckouts so Overview & Abandoned counts stay accurate
+        $paidEmails = [];
+        foreach ($unique as $o) {
+            $em = strtolower(trim((string)($o['customer']['email'] ?? '')));
+            if ($em !== '') $paidEmails[$em] = true;
+        }
+        if (!empty($state['abandonedCheckouts']) && !empty($paidEmails)) {
+            $filteredAb = array_values(array_filter($state['abandonedCheckouts'], function ($ab) use ($paidEmails) {
+                $em = strtolower(trim((string)($ab['email'] ?? '')));
+                return $em === '' || empty($paidEmails[$em]);
+            }));
+            if (count($filteredAb) !== count($state['abandonedCheckouts'])) {
+                $state['abandonedCheckouts'] = $filteredAb;
+                $patch['abandonedCheckouts'] = $filteredAb;
+            }
+        }
         saveStoreState($patch);
     }
     return $unique;
@@ -2122,6 +2138,7 @@ if (strpos($uri, 'abandoned-checkouts') !== false || $endpoint === 'abandoned-ch
             'zip'       => trim($body['zip'] ?? ''),
             'items'     => $body['items'] ?? [],
             'total'     => (float)($body['total'] ?? 0),
+            'couponCode' => !empty($body['couponCode']) ? strtoupper(trim((string)$body['couponCode'])) : null,
             'cartSummary' => $body['cartSummary'] ?? '',
         ];
         $abList = $state['abandonedCheckouts'] ?? [];
