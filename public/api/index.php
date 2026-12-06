@@ -1199,6 +1199,7 @@ if (str_ends_with($uri, '/orders')) {
         $orderStatus = in_array($requestedStatus, $allowedStatuses, true) ? $requestedStatus : 'PAYMENT_REVIEW';
 
         $requestedId = trim((string)($body['id'] ?? ''));
+        if (str_starts_with($requestedId, 'PEND-')) $requestedId = '';
         $requestedPlanId = trim((string)($body['whopPlanId'] ?? ''));
         $existingOrderIdx = -1;
         foreach ($state['orders'] as $idx => $existingOrd) {
@@ -1378,10 +1379,9 @@ if (strpos($uri, 'create-whop-checkout') !== false || $endpoint === 'create-whop
     $accountId = 'biz_0DSMZeYhX5GeRy';
     $productId = 'prod_8lUVRU6hM1Bdo';
 
-    // ── Pre-save order as PENDING_PAYMENT so it appears in admin even if customer never returns ──
+    // ── Pre-save order as PENDING_PAYMENT with a temporary PEND- ID (real 1000+ order number is only assigned once PAID) ──
     $state = loadStoreState();
-    $requestedOrderId = !empty($body['orderId']) ? trim((string)$body['orderId']) : '';
-    $orderId = (preg_match('/^\d{4,}$/', $requestedOrderId)) ? $requestedOrderId : allocateNextOrderNumber($state);
+    $orderId = 'PEND-' . strtoupper(bin2hex(random_bytes(4)));
     $customerEmail = !empty($body['customerEmail']) ? trim($body['customerEmail']) : '';
     $customerName  = !empty($body['customerName'])  ? trim($body['customerName'])  : '';
     $linkedPlanId = !empty($body['whopPlanIdToLink']) ? trim((string)$body['whopPlanIdToLink']) : null;
@@ -1966,8 +1966,10 @@ if (strpos($uri, 'whop-webhook') !== false || $endpoint === 'whop-webhook') {
     ];
 
     if ($matched) {
-        // Move from pendingWhopOrders → orders with PAID status
+        // Promote from pendingWhopOrders -> real confirmed order with sequential 1000+ ID
+        $realId = preg_match('/^\d{4,}$/', (string)($matched['id'] ?? '')) ? (string)$matched['id'] : allocateNextOrderNumber($state);
         $order = array_merge($matched, [
+            'id'            => $realId,
             'status'        => 'PAID',
             'paymentMethod' => 'Whop (Webhook Confirmed)',
             'paidAt'        => gmdate('c'),
@@ -2189,7 +2191,8 @@ if (strpos($uri, 'pending-orders') !== false || $endpoint === 'pending-orders') 
         $matched = null;
         foreach ($state['pendingWhopOrders'] as $po) { if ($po['id'] === $confirmId) { $matched = $po; break; } }
         if (!$matched) sendJson(404, ['success' => false, 'error' => 'Pending order not found.']);
-        $order = array_merge($matched, ['status' => 'PAID', 'paymentMethod' => 'Whop (Admin Confirmed)', 'paidAt' => gmdate('c')]);
+        $realId = preg_match('/^\d{4,}$/', (string)($matched['id'] ?? '')) ? (string)$matched['id'] : allocateNextOrderNumber($state);
+        $order = array_merge($matched, ['id' => $realId, 'status' => 'PAID', 'paymentMethod' => 'Whop (Admin Confirmed)', 'paidAt' => gmdate('c')]);
         $state['orders'] = array_merge([$order], $state['orders']);
         $state['pendingWhopOrders'] = array_values(array_filter($state['pendingWhopOrders'], fn($p) => $p['id'] !== $confirmId));
         saveStoreState(['orders' => $state['orders'], 'pendingWhopOrders' => $state['pendingWhopOrders']]);
@@ -2286,7 +2289,9 @@ if (strpos($uri, 'sync-whop-orders') !== false || $endpoint === 'sync-whop-order
         $paymentMethod = 'Whop (' . ($pay['payment_instrument']['display_name'] ?? $pay['payment_method_type'] ?? 'Card') . ')';
 
         if ($matchedPending) {
+            $realId = preg_match('/^\d{4,}$/', (string)($matchedPending['id'] ?? '')) ? (string)$matchedPending['id'] : allocateNextOrderNumber($state);
             $order = array_merge($matchedPending, [
+                'id'            => $realId,
                 'status'        => 'PAID',
                 'whopPaymentId' => $payId,
                 'paidAt'        => $pay['paid_at'] ?? gmdate('c'),
