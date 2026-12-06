@@ -262,6 +262,25 @@ function deduplicateAndSortOrders(&$state, $persist = false) {
             $matchIdx = $byId[$oid];
         } elseif ($payId !== '' && isset($byPayId[$payId])) {
             $matchIdx = $byPayId[$payId];
+        } else {
+            // Merge same-customer orders created within 10 minutes (e.g. Embedded Confirmed + Whop Card Sync)
+            $cEmail = strtolower(trim((string)($ord['customer']['email'] ?? '')));
+            $cName  = strtolower(trim((string)($ord['customer']['name'] ?? '')));
+            $cTime  = strtotime((string)($ord['createdAt'] ?? '')) ?: 0;
+            $cPm    = (string)($ord['paymentMethod'] ?? '');
+            foreach ($unique as $uIdx => $uOrd) {
+                $uEmail = strtolower(trim((string)($uOrd['customer']['email'] ?? '')));
+                $uName  = strtolower(trim((string)($uOrd['customer']['name'] ?? '')));
+                $uTime  = strtotime((string)($uOrd['createdAt'] ?? '')) ?: 0;
+                $uPm    = (string)($uOrd['paymentMethod'] ?? '');
+                $sameCustomer = ($cEmail !== '' && $cEmail === $uEmail) || ($cName !== '' && $cName === $uName);
+                $closeInTime = ($cTime > 0 && $uTime > 0 && abs($cTime - $uTime) <= 600);
+                $oneEmbedded = (stripos($cPm, 'Embedded Confirmed') !== false || stripos($uPm, 'Embedded Confirmed') !== false);
+                if ($sameCustomer && $closeInTime && $oneEmbedded) {
+                    $matchIdx = $uIdx;
+                    break;
+                }
+            }
         }
 
         if ($matchIdx !== null) {
@@ -661,6 +680,7 @@ if (str_ends_with($uri, '/admin-auth') || $endpoint === 'admin-auth') {
 // Collections Endpoint
 if (str_ends_with($uri, '/collections') || $endpoint === 'collections') {
     $state = loadStoreState();
+    $state = maybeApplyCatalogImport($state);
     if ($_SERVER['REQUEST_METHOD'] === 'GET') {
         sendJson(200, ['success' => true, 'collections' => $state['collections'] ?? []]);
     }
@@ -2104,7 +2124,20 @@ if (strpos($uri, 'abandoned-checkouts') !== false || $endpoint === 'abandoned-ch
             'total'     => (float)($body['total'] ?? 0),
             'cartSummary' => $body['cartSummary'] ?? '',
         ];
-        $state['abandonedCheckouts'] = array_merge([$entry], $state['abandonedCheckouts'] ?? []);
+        $abList = $state['abandonedCheckouts'] ?? [];
+        $abEmail = strtolower($entry['email']);
+        $updatedAb = false;
+        if ($abEmail !== '') {
+            foreach ($abList as $i => $prevAb) {
+                if (strtolower(trim((string)($prevAb['email'] ?? ''))) === $abEmail) {
+                    $entry['id'] = $prevAb['id'];
+                    $abList[$i] = $entry;
+                    $updatedAb = true;
+                    break;
+                }
+            }
+        }
+        $state['abandonedCheckouts'] = $updatedAb ? $abList : array_merge([$entry], $abList);
         saveStoreState(['abandonedCheckouts' => $state['abandonedCheckouts']]);
         sendJson(201, ['success' => true]);
     }

@@ -161,7 +161,7 @@ export const Checkout = () => {
   };
 
   // ── Save abandoned checkout data ───────────────────────────────────────────
-  const saveAbandoned = async () => {
+  const saveAbandoned = useCallback(async () => {
     if (!email.trim() && !phone.trim()) return;
     try {
       await fetch('/api/abandoned-checkouts', {
@@ -183,7 +183,16 @@ export const Checkout = () => {
         }),
       });
     } catch (_) {}
-  };
+  }, [email, phone, fullName, country, street, city, stateProvince, postalCode, cartItems, total, coupon]);
+
+  // Auto-capture abandoned checkout 2s after customer enters valid email or phone
+  useEffect(() => {
+    if (stage !== 'form') return;
+    const hasContact = (email.trim() && /\S+@\S+\.\S+/.test(email)) || phone.trim().length >= 7;
+    if (!hasContact) return;
+    const t = setTimeout(() => { saveAbandoned(); }, 2000);
+    return () => clearTimeout(t);
+  }, [email, phone, fullName, street, city, postalCode, stage, saveAbandoned]);
 
   // ── Create Whop plan and show embedded checkout ────────────────────────────
   const handleProceedToPayment = async (e) => {
